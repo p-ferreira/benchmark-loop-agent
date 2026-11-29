@@ -88,7 +88,7 @@ class ProviderResponse:
 
 
 def send_request(
-    provider: str, api_key: str, request: dict[str, Any], http_client: Any = None
+    provider: str, api_key: str, request: dict[str, Any], http_client: Any = None, base_url: str | None = None
 ) -> dict[str, Any]:
     """Send ``request`` with the provider's official library and return the reply as a dict.
 
@@ -97,10 +97,13 @@ def send_request(
     The libraries' own retrying is switched off: ``retry.py`` retries a bounded
     number of times, so the total number of attempts is known.
     ``http_client`` (the libraries' own HTTP client type) lets the tests answer
-    the request without a network.
+    the request without a network. ``base_url`` sends an OpenAI request to another
+    address that speaks the Responses API (the retail command's subscription proxy);
+    an Anthropic request never goes there.
     """
     if provider == "openai":
-        client = openai.OpenAI(api_key=api_key, timeout=REQUEST_TIMEOUT_SECONDS, max_retries=0, http_client=http_client)
+        client = openai.OpenAI(api_key=api_key, timeout=REQUEST_TIMEOUT_SECONDS, max_retries=0, http_client=http_client,
+                               base_url=base_url)
         return client.responses.create(**request).to_dict()
     if provider == "anthropic":
         client = anthropic.Anthropic(api_key=api_key, timeout=REQUEST_TIMEOUT_SECONDS, max_retries=0, http_client=http_client)

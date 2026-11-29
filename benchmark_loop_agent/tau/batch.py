@@ -23,7 +23,7 @@ from ..retry import with_retries
 from ..runner import PROVIDERS
 from . import upstream
 from .agent import counting, register_agent
-from .conversation import Settings, customer_model_route, run_attempt
+from .conversation import PROXY_KEY, Settings, customer_model_route, is_openai_model, proxied_customer_route, run_attempt
 from .usage import recording
 
 RECORDS_FILE = "records.jsonl"
@@ -49,6 +49,14 @@ class RunParameters:
     handover_rule: bool = False
     rules: tuple[str, ...] = ()
     unseen: bool = False  # the tasks are those of upstream's base split outside the pinned subset
+    subscription_proxy: str | None = None  # address of a local proxy that answers OpenAI requests from a subscription
+
+    def proxied_roles(self) -> tuple[str, ...]:
+        """The roles whose requests go to the proxy: the OpenAI ones among agent and customer. The judges never do."""
+        if not self.subscription_proxy:
+            return ()
+        return tuple(role for role, openai in (("agent", self.provider == "openai"), ("customer", is_openai_model(self.user_model)))
+                     if openai)
 
     def identity(self) -> dict[str, Any]:
         """Everything that decides which conversations a directory holds and how they were run."""
@@ -61,6 +69,8 @@ class RunParameters:
             identity["rules"] = sorted(self.rules)
         if self.unseen:
             identity["task_set"] = "base split outside the subset"
+        if self.subscription_proxy:  # the roles, not the address: the same run resumed on another port is the same run
+            identity["subscription_proxy"] = {"roles": list(self.proxied_roles())}
         return identity
 
     def _identity(self) -> dict[str, Any]:
@@ -218,7 +228,10 @@ def write_manifest(directory: Path, parameters: dict[str, Any], session: dict[st
 def check_environment(parameters: RunParameters, environment: Mapping[str, str]) -> None:
     """Refuse, before any request, a run that lacks a key it needs or records a key as a model id."""
     key_env = PROVIDERS[parameters.provider].key_env
-    for variable in dict.fromkeys((key_env, CUSTOMER_KEY_ENV)):
+    if parameters.subscription_proxy and not parameters.proxied_roles():
+        raise ValueError("--subscription-proxy serves OpenAI models only, and neither the agent nor the customer is one")
+    needed = (CUSTOMER_KEY_ENV,) if "agent" in parameters.proxied_roles() else (key_env, CUSTOMER_KEY_ENV)  # the judges keep their key
+    for variable in dict.fromkeys(needed):
         if not environment.get(variable):
             raise ValueError(f"{variable} is not set (the agent, the customer and the judges need "
                              f"{key_env} and {CUSTOMER_KEY_ENV})")
@@ -245,15 +258,20 @@ def run_retail(directory: Path, parameters: RunParameters, environment: Mapping[
     if previous is not None and previous["parameters"] != identity:
         raise ValueError(f"{directory} holds a run with different options; use a new --output-dir or repeat the "
                          "original provider, models, tasks, trials, concurrency, seed, instruction text, finish check and hand-over rule")
-    config, tasks = upstream.prepare(list(parameters.task_ids), parameters.agent_model, customer_model_route(parameters.user_model),
-                                     parameters.trials, parameters.seed)
+    proxied = parameters.proxied_roles()
+    if "customer" in proxied:  # the address and the placeholder key go with the customer's calls only: the judges' calls carry neither
+        route, customer_args = proxied_customer_route(parameters.user_model), {"api_base": parameters.subscription_proxy, "api_key": PROXY_KEY}
+    else:
+        route, customer_args = customer_model_route(parameters.user_model), None
+    config, tasks = upstream.prepare(list(parameters.task_ids), parameters.agent_model, route, parameters.trials, parameters.seed,
+                                     customer_args=customer_args)
     store = Store(directory)
     if parameters.instruction is not None:
         (directory / INSTRUCTION_FILE).write_bytes(parameters.instruction.encode("utf-8"))
     pending = store.pending(parameters.task_ids, parameters.trials)
     seeds = trial_seeds(parameters.seed, parameters.trials)
     settings = Settings(parameters.provider, parameters.agent_model, parameters.user_model, parameters.instruction, parameters.finish_check,
-                        parameters.handover_rule, tuple(parameters.rules))
+                        parameters.handover_rule, tuple(parameters.rules), proxied)
 
     number = len(previous["sessions"]) + 1 if previous else 1
     run_id = (previous or {}).get("run_id") or uuid.uuid4().hex

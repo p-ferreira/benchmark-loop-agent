@@ -31,6 +31,7 @@ class Settings:
     finish_check: bool = False
     handover_rule: bool = False
     rules: tuple[str, ...] = ()
+    proxied: tuple[str, ...] = ()  # the roles whose requests go to the subscription proxy
     max_steps: int = 200  # upstream's defaults
     max_errors: int = 10
 
@@ -38,6 +39,20 @@ class Settings:
 def customer_model_route(user_model: str) -> str:
     """The model name upstream's customer calls use: an id without a route is an OpenAI model."""
     return user_model if "/" in user_model else f"openai/{user_model}"
+
+
+PROXY_KEY = "subscription-proxy"  # what a proxied request carries in place of an API key: the proxy holds the sign-in
+
+
+def is_openai_model(model: str) -> bool:
+    """An id without a route, or one on the ``openai/`` route: what the subscription proxy can be asked for."""
+    return "/" not in model or model.startswith("openai/")
+
+
+def proxied_customer_route(user_model: str) -> str:
+    """The customer's route through the proxy: upstream's own Responses route, the only API the subscription speaks."""
+    name = user_model.removeprefix("openai/").removeprefix("responses/")
+    return f"openai/responses/{name}"
 
 
 def run_attempt(config: Any, task: Any, seed: int, settings: Settings, environment: Mapping[str, str], send: Send) -> dict[str, Any]:
@@ -48,7 +63,8 @@ def run_attempt(config: Any, task: Any, seed: int, settings: Settings, environme
     outcome: dict[str, Any] = {"outcome": "unscored", "reward": None, "reward_components": None, "termination_reason": None,
                                "reason": None}
     simulation = None
-    attempt = Attempt(settings.provider, settings.agent_model, environment.get(PROVIDERS[settings.provider].key_env, ""), send,
+    agent_key = PROXY_KEY if "agent" in settings.proxied else environment.get(PROVIDERS[settings.provider].key_env, "")
+    attempt = Attempt(settings.provider, settings.agent_model, agent_key, send,
                       usage, settings.instruction, settings.finish_check, settings.handover_rule, settings.rules)
     try:
         upstream = load()
@@ -97,6 +113,8 @@ def run_attempt(config: Any, task: Any, seed: int, settings: Settings, environme
         fields["agent_rules"] = usage.rules.record()
     conversation = {"messages": _messages(simulation, usage), "partial": partial, "reward_info": _reward_info(simulation),
                     "agent_call_usage": [call.to_dict() for call in usage.calls]}
+    if settings.proxied:  # each customer and judge reply by itself, so that a response the subscription served can be told apart
+        conversation["customer_judge_call_usage"] = [dict(call) for call in collector.calls]
     return {"fields": redact(fields, secrets), "conversation": redact(conversation, secrets)}
 
 

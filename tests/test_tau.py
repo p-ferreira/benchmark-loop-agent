@@ -1392,3 +1392,122 @@ class UnseenTasksTests(Base):
                        environment("openai"), ScriptedAgent(TASK))
         self.assertEqual(RunParameters("openai", "m", "gpt-6-sol", (task,), unseen=True).identity()["task_set"], "base split outside the subset")
         self.assertNotIn("task_set", RunParameters("openai", "m", "gpt-6-sol", (TASK_ID,)).identity())
+
+
+class SubscriptionProxyTests(Base):
+    """``--subscription-proxy``: the OpenAI requests of the agent and the customer go to a local proxy; the judges keep the key."""
+
+    PROXY = "http://127.0.0.1:8317/v1"
+
+    def run_proxied(self, provider="openai", user_model="gpt-6-sol", env=None):
+        self.agent, self.litellm, self.keys = ScriptedAgent(TASK, provider), ScriptedLitellm(TASK), []
+
+        def send(provider_name, api_key, request):
+            self.keys.append(api_key)
+            return self.agent(provider_name, api_key, request)
+
+        parameters = RunParameters(provider, "agent-model", user_model, (TASK_ID,), 1, 300, subscription_proxy=self.PROXY)
+        with mock.patch.object(UP.llm_utils, "completion", self.litellm):
+            return run_retail(self.directory, parameters, environment(provider) if env is None else env, send)
+
+    def test_the_agent_sends_no_api_key_and_the_customer_takes_the_responses_route_to_the_proxy(self):
+        records = self.run_proxied()
+        self.assertEqual(records[0]["outcome"], "pass")
+        self.assertEqual(set(self.keys), {"subscription-proxy"})
+        customer = [c for c in self.litellm.calls if c["model"].endswith("gpt-6-sol")]
+        judges = [c for c in self.litellm.calls if not c["model"].endswith("gpt-6-sol")]
+        self.assertTrue(customer and judges)
+        for call in customer:
+            self.assertEqual((call["model"], call["api_base"], call["api_key"]), ("openai/responses/gpt-6-sol", self.PROXY, "subscription-proxy"))
+        for call in judges:  # neither the address nor the placeholder: the judges go where they always went
+            self.assertNotIn("api_base", call)
+            self.assertNotIn("api_key", call)
+        self.assertEqual(self.records()[0]["customer_usage"]["models"][0]["model"], "gpt-6-sol")  # priced and named as before
+
+    def test_the_run_json_names_the_roles_and_each_customer_and_judge_reply_is_kept(self):
+        self.run_proxied()
+        parameters = batch.read_manifest(self.directory)["parameters"]
+        self.assertEqual(parameters["subscription_proxy"], {"roles": ["agent", "customer"]})
+        self.assertNotIn("8317", json.dumps(parameters))
+        conversation = json.loads((self.directory / batch.CONVERSATIONS_FILE).read_text())
+        calls = conversation["customer_judge_call_usage"]
+        self.assertEqual({c["phase"] for c in calls}, {"customer", "judges"})
+        self.assertEqual(sum(1 for c in calls if c["phase"] == "customer"), self.records()[0]["customer_usage"]["calls"])
+
+    def test_without_the_option_nothing_of_it_is_recorded_or_sent(self):
+        send = ScriptedAgent(TASK)
+        keys = []
+        self.run_retail(send=lambda provider, key, request: keys.append(key) or send(provider, key, request))
+        self.assertEqual(set(keys), {AGENT_KEY})
+        self.assertNotIn("subscription_proxy", batch.read_manifest(self.directory)["parameters"])
+        self.assertNotIn("customer_judge_call_usage", json.loads((self.directory / batch.CONVERSATIONS_FILE).read_text()))
+
+    def test_an_anthropic_agent_keeps_its_key_and_only_the_customer_is_proxied(self):
+        self.run_proxied(provider="anthropic")
+        self.assertEqual(set(self.keys), {AGENT_KEY})
+        self.assertEqual(batch.read_manifest(self.directory)["parameters"]["subscription_proxy"], {"roles": ["customer"]})
+
+    def test_the_proxied_agent_needs_no_key_of_its_own_but_the_judges_still_need_theirs(self):
+        with self.assertRaises(ValueError) as raised:
+            self.run_proxied(env={})
+        self.assertIn("OPENAI_API_KEY", str(raised.exception))
+        self.assertFalse(self.directory.exists())
+
+    def test_a_run_with_no_openai_role_refuses_the_option(self):
+        with self.assertRaises(ValueError) as raised:
+            self.run_proxied(provider="anthropic", user_model="anthropic/claude-haiku-5-5")
+        self.assertIn("OpenAI models only", str(raised.exception))
+
+    def test_a_directory_run_without_the_proxy_is_not_resumed_with_it(self):
+        self.run_retail()
+        with self.assertRaises(ValueError):
+            self.run_proxied()
+
+    def test_only_an_address_on_this_machine_is_accepted(self):
+        from benchmark_loop_agent.tau.__main__ import loopback_address
+        self.assertEqual(loopback_address("http://127.0.0.1:8317/v1/"), "http://127.0.0.1:8317/v1")
+        self.assertEqual(loopback_address("http://localhost:8317/v1"), "http://localhost:8317/v1")
+        for remote in ("https://127.0.0.1:8317/v1", "http://proxy.example.com/v1", "http://10.0.0.5:8317/v1",
+                       "http://user:pw@127.0.0.1:8317/v1", "http://127.0.0.1.example.com/v1"):
+            with self.subTest(remote), self.assertRaises(ValueError):
+                loopback_address(remote)
+
+    def test_the_command_refuses_a_remote_proxy_before_anything_is_written(self):
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "a"}, clear=True), contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit) as raised:
+            main(["--output-dir", str(self.directory), "--provider", "openai", "--openai-model", "m", "--limit", "1",
+                  "--subscription-proxy", "http://proxy.example.com/v1"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertFalse(self.directory.exists())
+
+    def test_the_openai_client_is_pointed_at_the_address_and_anthropic_never_is(self):
+        import httpx
+        from benchmark_loop_agent.providers import send_request
+        seen = []
+
+        def answer(request):
+            seen.append(str(request.url))
+            return httpx.Response(200, json={"id": "r", "object": "response", "model": "m", "status": "completed", "output": [],
+                                             "created_at": 0, "parallel_tool_calls": False, "tool_choice": "auto", "tools": []})
+
+        send_request("openai", "subscription-proxy", {"model": "m", "input": "hi"}, http_client=httpx.Client(transport=httpx.MockTransport(answer)),
+                     base_url=self.PROXY)
+        self.assertEqual(seen, [self.PROXY + "/responses"])
+
+    def test_the_report_gives_no_dollar_figure_for_a_proxied_role(self):
+        records = [record("a", 0, "pass", judges=usage("cust-m", 1_000_000, 0)), record("b", 0, "fail")]
+        write_run(self.directory, records)
+        manifest = json.loads((self.directory / batch.MANIFEST_FILE).read_text())
+        manifest["parameters"]["subscription_proxy"] = {"roles": ["agent", "customer"]}
+        (self.directory / batch.MANIFEST_FILE).write_text(json.dumps(manifest))
+        rates_file = self.directory / "fixture-rates.json"
+        rates_file.write_text(json.dumps(RATES))
+        text = build_report(self.directory, rates_file)
+        self.assertIn("  - agent: not charged (subscription)", text)
+        self.assertIn("  - customer: not charged (subscription)", text)
+        self.assertIn("  - judges: $1.0000", text)  # 1M input tokens at $2 over two conversations
+        self.assertIn("- cost per scored conversation: $1.0000", text)
+        self.assertIn("- total spent: $2.0000", text)
+        self.assertIn("were served by a subscription sign-in through a local proxy", text)
+        plain = ReportTests.report(self, [record("a", 0, "pass")])
+        self.assertNotIn("subscription", plain)

@@ -2,7 +2,8 @@
 
 It imports nothing of upstream and makes no request, so it works wherever the records are.
 A model with no rate, or tokens of a kind that has none for it, are "not priced": never zero,
-never another kind's rate.
+never another kind's rate. A role whose requests went to the subscription proxy is "not charged
+(subscription)": its tokens are in the tables, and no dollar figure is made for it from a rate.
 """
 
 import json
@@ -146,6 +147,8 @@ def build_report(directory: Path, rates_path: Path = RATES_FILE) -> str:
             f"- agent `{agent_model}` ({parameters['provider']}); customer `{parameters['user_model']}` with reasoning "
             f"`{parameters['customer_reasoning']['reasoning_effort']}`; judges: upstream's defaults",
             f"- trials {trials}, seed {parameters['seed']}",
+            *([f"- subscription proxy: the {' and the '.join(parameters['subscription_proxy']['roles'])} were served by a "
+               "subscription sign-in through a local proxy; the judges by the API key"] if parameters.get("subscription_proxy") else []),
             "- instructions: " + (f"SHA-256 `{instructions['sha256']}`, {instructions['bytes']} bytes" if instructions else "none (upstream's policy only)"),
             *(["- task set: the retail tasks of upstream's base split outside the pinned subset"] if parameters.get("task_set") else []),
             *(["- finish check: on (a reply is held once and asked again before a hand-over to a human, and before the reply "
@@ -194,11 +197,19 @@ def build_report(directory: Path, rates_path: Path = RATES_FILE) -> str:
     out += ["", f"## Tokens, from unscored attempts ({len(unscored)} still unscored, {len(earlier_attempts)} earlier unscored attempt(s) "
             "of conversations since scored or retried)", ""] + tokens_table(unscored + earlier_attempts)
     out += ["", "## Cost", "", f"Rates: `{rates_path}` (US dollars per 1 million tokens).", ""]
+    free = tuple(c for c in COMPONENTS if c in ((parameters.get("subscription_proxy") or {}).get("roles") or []))
+    charged = tuple(c for c in COMPONENTS if c not in free)
+    if free:
+        out += [f"The requests of the {' and the '.join(free)} went to the subscription proxy: not charged, and no dollar figure is "
+                f"made for them. The figures below are for the {', '.join(charged)} alone.", ""]
     scored_items = [i for r in scored for i in usage_items(r, agent_model)]
     if scored:
-        total, unpriced = price(scored_items, rates)
-        out.append(f"- cost per scored conversation: {money(total, unpriced, scored_items, len(scored), gaps=gaps_of(scored))}")
+        total, unpriced = price(scored_items, rates, charged)
+        out.append(f"- cost per scored conversation: {money(total, unpriced, scored_items, len(scored), charged, gaps_of(scored, charged))}")
         for component in COMPONENTS:
+            if component in free:
+                out.append(f"  - {component}: not charged (subscription)")
+                continue
             c_total, c_unpriced = price(scored_items, rates, (component,))
             out.append(f"  - {component}: "
                        f"{money(c_total, c_unpriced, scored_items, len(scored), (component,), gaps_of(scored, (component,)))}")
@@ -208,12 +219,12 @@ def build_report(directory: Path, rates_path: Path = RATES_FILE) -> str:
     earlier = [i for e in earlier_attempts for i in usage_items(e, agent_model)]
     earlier_count = len(earlier_attempts)
     failed_items = unscored_items + earlier
-    t_total, t_unpriced = price(scored_items + failed_items, rates)
-    s_total, s_unpriced = price(scored_items, rates)
-    u_total, u_unpriced = price(failed_items, rates)
-    failed_gaps = gaps_of(unscored + earlier_attempts)
-    out += ["", f"- total spent: {money(t_total, t_unpriced, scored_items + failed_items, gaps=gaps_of(scored + unscored + earlier_attempts))}",
-            f"  - attempts that gave a result: {money(s_total, s_unpriced, scored_items, gaps=gaps_of(scored))}",
+    t_total, t_unpriced = price(scored_items + failed_items, rates, charged)
+    s_total, s_unpriced = price(scored_items, rates, charged)
+    u_total, u_unpriced = price(failed_items, rates, charged)
+    failed_gaps = gaps_of(unscored + earlier_attempts, charged)
+    out += ["", f"- total spent: {money(t_total, t_unpriced, scored_items + failed_items, components=charged, gaps=gaps_of(scored + unscored + earlier_attempts, charged))}",
+            f"  - attempts that gave a result: {money(s_total, s_unpriced, scored_items, components=charged, gaps=gaps_of(scored, charged))}",
             f"  - unscored attempts, shown apart ({len(unscored)} still unscored, {earlier_count} earlier unscored attempt(s) of "
-            f"conversations since scored or retried): {money(u_total, u_unpriced, failed_items, gaps=failed_gaps)}", ""]
+            f"conversations since scored or retried): {money(u_total, u_unpriced, failed_items, components=charged, gaps=failed_gaps)}", ""]
     return "\n".join(out) + "\n"

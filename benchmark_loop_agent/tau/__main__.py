@@ -1,10 +1,12 @@
 """Command line entry point: ``python -m benchmark_loop_agent.tau``."""
 
 import argparse
+import functools
 import os
 import sys
 from pathlib import Path
 from typing import Sequence
+from urllib.parse import urlsplit
 
 from ..instructions import read_instruction
 from ..providers import send_request
@@ -45,11 +47,23 @@ def build_parser() -> argparse.ArgumentParser:
                         help="retail rules in code, comma-separated: " + ", ".join(RULES) + " (off by default; see tau/rules.py)")
     parser.add_argument("--unseen", action="store_true",
                         help="run the retail tasks of upstream's base split that are not in the pinned subset (64 tasks)")
+    parser.add_argument("--subscription-proxy", metavar="URL",
+                        help="send the OpenAI requests of the agent and of the customer to a proxy on this machine that answers them "
+                             "from a subscription sign-in (for example http://127.0.0.1:8317/v1); the judges keep the API key "
+                             "(off by default)")
     parser.add_argument("--seed", type=int, default=300, help="seed of the trial seeds, as upstream's runner (default: 300)")
     parser.add_argument("--report", type=Path, metavar="DIR", help="write the report of a finished or partial run directory and stop")
     parser.add_argument("--rates", type=Path, default=RATES_FILE, metavar="FILE",
                         help="rates file for --report (default: data/rates.json)")
     return parser
+
+
+def loopback_address(url: str) -> str:
+    """``url`` if it names this machine over plain HTTP; a proxy elsewhere would be sent the conversations."""
+    parts = urlsplit(url)
+    if parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "localhost", "::1") or parts.username or parts.query:
+        raise ValueError("--subscription-proxy takes an http address on this machine, such as http://127.0.0.1:8317/v1")
+    return url.rstrip("/")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -89,8 +103,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             ids = list(args.tasks)
         elif args.limit is not None:
             ids = ids[:args.limit]
-        parameters = RunParameters(args.provider, model, args.user_model, tuple(ids), args.trials, args.seed, instruction, args.concurrency, args.finish_check, args.handover_rule, chosen_rules, args.unseen)
-        records = run_retail(args.output_dir, parameters, environment, send_request)
+        proxy = loopback_address(args.subscription_proxy) if args.subscription_proxy else None
+        parameters = RunParameters(args.provider, model, args.user_model, tuple(ids), args.trials, args.seed, instruction, args.concurrency, args.finish_check, args.handover_rule, chosen_rules, args.unseen, proxy)
+        send = functools.partial(send_request, base_url=proxy) if "agent" in parameters.proxied_roles() else send_request
+        records = run_retail(args.output_dir, parameters, environment, send)
     except (ValueError, RuntimeError) as error:
         parser.error(str(error))
     scored = [r for r in records if r["outcome"] in ("pass", "fail")]

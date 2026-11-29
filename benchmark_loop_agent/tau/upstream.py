@@ -119,7 +119,7 @@ def load() -> SimpleNamespace:
 
 
 def prepare(task_ids: list[str], agent_model: str, customer_route: str, trials: int, seed: int,
-            agent: str = AGENT_NAME) -> tuple[Any, dict[str, Any]]:
+            agent: str = AGENT_NAME, customer_args: dict[str, Any] | None = None) -> tuple[Any, dict[str, Any]]:
     """Upstream's run config for the ``text-v1`` English retail cell, and its tasks by canonical identifier.
 
     This does for one cell what upstream's ``resolve_configs`` does for each cell of a released
@@ -142,7 +142,7 @@ def prepare(task_ids: list[str], agent_model: str, customer_route: str, trials: 
     if missing:
         raise TaskSetError(f"tasks missing from upstream's retail data: {', '.join(missing)}")
     template = upstream.TextRunConfig(agent=agent, llm_agent=agent_model, llm_user=customer_route,
-                                      llm_args_user=dict(upstream.DEFAULT_BENCHMARK_USER_ARGS), num_trials=trials, seed=seed)
+                                      llm_args_user={**upstream.DEFAULT_BENCHMARK_USER_ARGS, **(customer_args or {})}, num_trials=trials, seed=seed)
     values = template.template_values()
     values.update(domain=DOMAIN, language=LANGUAGE, task_set_name=None, task_split_name=None,
                   task_ids=[local[i] for i in task_ids], num_tasks=None, num_trials=trials, auto_resume=False,
