@@ -437,21 +437,30 @@ RECEIPT_NOTE = (
 
 
 def receipt(call: dict[str, Any], text: str) -> bool:
-    """A successful change of several items whose result carries the submitted ids and the repeated print."""
-    arguments = call["arguments"] if isinstance(call.get("arguments"), dict) else {}
-    new = [str(item) for item in arguments.get("new_item_ids") or []]
-    if call["name"] != PENDING_CHANGE or len(set(new)) < 2:
+    """A successful change of several items whose result carries the submitted ids and the repeated print.
+
+    Anything else is no receipt, and never an error: a refused write, arguments of another shape, a line without its fields."""
+    arguments = call.get("arguments")
+    if call.get("name") != PENDING_CHANGE or not isinstance(arguments, dict):
+        return False
+    new, order_id = arguments.get("new_item_ids"), arguments.get("order_id")
+    if not isinstance(new, list) or not all(isinstance(item, str) and item for item in new) or len(set(new)) < 2:
         return False
     order = _json(text)
-    if not isinstance(order, dict) or order.get("order_id") != arguments.get("order_id") or "item modified" not in str(order.get("status")):
+    if not isinstance(order, dict) or not isinstance(order_id, str) or not order_id or order.get("order_id") != order_id:
         return False
-    lines = [line for line in order.get("items") or [] if isinstance(line, dict)]
-    ids = [str(line.get("item_id")) for line in lines]
+    if order.get("status") != "pending (item modified)" or not isinstance(order.get("items"), list):
+        return False
+    lines = [line for line in order["items"] if isinstance(line, dict)]
+    ids = [line.get("item_id") for line in lines]
     if any(ids.count(item) < new.count(item) for item in set(new)):
         return False
-    changed = [line for line in lines if str(line.get("item_id")) in new]
-    last = next(line for line in changed if str(line.get("item_id")) == new[-1])
-    return all(line.get("options") == last.get("options") and line.get("price") == last.get("price") for line in changed)
+    changed = [line for line in lines if line.get("item_id") in new]
+    if not all(isinstance(line.get("options"), dict) and line["options"] and isinstance(line.get("price"), (int, float))
+               and not isinstance(line.get("price"), bool) for line in changed):
+        return False
+    last = next(line for line in changed if line.get("item_id") == new[-1])
+    return all(line["options"] == last["options"] and line["price"] == last["price"] for line in changed)
 
 
 def with_receipts(items: Items) -> Items:

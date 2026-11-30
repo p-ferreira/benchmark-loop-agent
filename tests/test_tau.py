@@ -1198,10 +1198,20 @@ class RetailRulesTests(Base):
                 ({**printed, "items": [{"item_id": "A2", "options": {"color": "blue"}, "price": 4.0}, *printed["items"][1:]]},
                  ("A2", "B2"), "modify_pending_order_items"),                                                       # printed correctly
                 (printed, ("A2",), "modify_pending_order_items"),                                                   # one item only
+                ({**printed, "items": [{"item_id": "A2"}, {"item_id": "B2"}]}, ("A2", "B2"), "modify_pending_order_items"),  # lines without their fields
+                ({**printed, "status": "pending (item modified) and held"}, ("A2", "B2"), "modify_pending_order_items"),     # another status
                 (printed, ("A2", "B2"), "exchange_delivered_order_items")):                                         # another tool
             with self.subTest(result=str(result)[:40], new=new, name=name):
                 items = self.receipt_items(result, new, name)
                 self.assertEqual(tau_rules.with_receipts(items), items)
+
+    def test_a_write_with_arguments_of_another_shape_is_no_receipt_and_no_error(self):
+        for arguments in ({"order_id": "#W1", "new_item_ids": 7}, {"order_id": "#W1", "new_item_ids": [1, 2]}, {"order_id": "#W1"},
+                          {"order_id": 5, "new_item_ids": ["A2", "B2"]}, "not an object", None):
+            call = {"id": "c1", "name": "modify_pending_order_items", "arguments": arguments}
+            items = [{"role": "assistant", "text": "", "calls": [call]}, {"role": "tool", "id": "c1", "text": "Error: 'int' object is not iterable"}]
+            self.assertEqual(tau_rules.with_receipts(items), items)
+            self.assertFalse(tau_rules.receipt(call, json.dumps({"order_id": "#W1", "status": "pending (item modified)", "items": []})))
 
     def test_the_note_reaches_the_model_only_with_the_rule_on(self):
         last = {"options": {"color": "red"}, "price": 5.0}
