@@ -24,7 +24,7 @@ from ..runner import PROVIDERS
 from . import upstream
 from .agent import counting, register_agent
 from .conversation import PROXY_KEY, Settings, customer_model_route, is_openai_model, proxied_customer_route, run_attempt
-from .usage import recording
+from .usage import PROXY_STRICT_HEADER, recording
 
 RECORDS_FILE = "records.jsonl"
 CONVERSATIONS_FILE = "conversations.jsonl"
@@ -226,7 +226,7 @@ def write_manifest(directory: Path, parameters: dict[str, Any], session: dict[st
     _write_atomically(path, json.dumps(manifest, indent=2) + "\n")
 
 
-SIGN_IN_MARKS = ("Codex sign-in", "AuthenticationError")  # what an unscored reason holds when the proxy's sign-in was refused
+SIGN_IN_MARK = "Codex sign-in"  # the proxy's own words for a refused sign-in: an API key that fails does not say them
 
 
 def check_environment(parameters: RunParameters, environment: Mapping[str, str]) -> None:
@@ -264,7 +264,8 @@ def run_retail(directory: Path, parameters: RunParameters, environment: Mapping[
                          "original provider, models, tasks, trials, concurrency, seed, instruction text, finish check and hand-over rule")
     proxied = parameters.proxied_roles()
     if "customer" in proxied:  # the address and the placeholder key go with the customer's calls only: the judges' calls carry neither
-        route, customer_args = proxied_customer_route(parameters.user_model), {"api_base": parameters.subscription_proxy, "api_key": PROXY_KEY}
+        route, customer_args = proxied_customer_route(parameters.user_model), {"api_base": parameters.subscription_proxy, "api_key": PROXY_KEY,
+                                                                                    "extra_headers": dict(PROXY_STRICT_HEADER)}
     else:
         route, customer_args = customer_model_route(parameters.user_model), None
     config, tasks = upstream.prepare(list(parameters.task_ids), parameters.agent_model, route, parameters.trials, parameters.seed,
@@ -295,7 +296,7 @@ def run_retail(directory: Path, parameters: RunParameters, environment: Mapping[
         attempt = run_attempt(config, tasks[task_id], seeds[trial], settings, environment, retrying)
         store.put(attempt["fields"], attempt["conversation"], task_id, trial, seeds[trial])
         reason = attempt["fields"].get("reason") or ""
-        if proxied and attempt["fields"]["outcome"] == "unscored" and any(mark in reason for mark in SIGN_IN_MARKS):
+        if proxied and attempt["fields"]["outcome"] == "unscored" and SIGN_IN_MARK in reason:
             sign_in_refused.set()
 
     pool = ThreadPoolExecutor(max_workers=max(1, parameters.concurrency))

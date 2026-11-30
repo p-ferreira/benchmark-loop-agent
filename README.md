@@ -610,7 +610,9 @@ same run; a directory run without the option, or with other roles, is not resume
 gains `customer_judge_call_usage` (the customer's and the judges' replies one by one), a saved reply the subscription served
 has `served_by: subscription` and no `cost`, and the report prints "not charged (subscription)" for a proxied role and prices
 the others alone. When the proxy's sign-in is refused the run starts no further conversation and says how to renew it; the
-same command then runs the rest.
+same command then runs the rest. The customer's client keeps neither a response's status nor the model that
+served it, so its calls ask the proxy (header `X-AO-Proxy-Strict: 1`) to mark a reply that is incomplete or that another
+model served: the marked reply is counted once with its usage, never asked again, and its conversation is unscored.
 
 **The task set.** `retail_50.json` must hash to the digest written in `benchmark_loop_agent/tau/upstream.py` **and** to the
 one upstream's manifest records for the subset (`dc7490f0…f2be`), and the 50 task identifiers are read from those very

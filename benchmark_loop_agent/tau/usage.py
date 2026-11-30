@@ -28,6 +28,26 @@ class ModelRefusal(Exception):
     """A customer or judge model refused (an explicit signal in its reply); the conversation is unscored."""
 
 
+class UnusableReply(Exception):
+    """The subscription proxy marked a reply as incomplete or as served by another model; the conversation is unscored."""
+
+
+PROXY_FLAG = "[[ao-proxy:"  # what the proxy puts in place of a reply's text when asked with PROXY_STRICT_HEADER
+PROXY_STRICT_HEADER = {"X-AO-Proxy-Strict": "1"}
+
+
+def proxy_flag(reply: Any) -> str | None:
+    """What the subscription proxy said of a reply it would not pass as finished: ``incomplete`` or ``other-model``.
+
+    The customer's client keeps neither a response's status nor the model that served it, so the proxy, asked with
+    ``PROXY_STRICT_HEADER``, sends a reply whose only text is the mark. The usage it carries is the real one."""
+    for choice in _get(reply, "choices") or []:
+        content = _get(_get(choice, "message"), "content")
+        if isinstance(content, str) and content.startswith(PROXY_FLAG):
+            return content[len(PROXY_FLAG):].rstrip("]") or "unnamed"
+    return None
+
+
 def refusal_of(reply: Any) -> str | None:
     """The explicit refusal signal of a litellm reply, if it carries one: a refusal field or a content-filter finish."""
     for choice in _get(reply, "choices") or []:
@@ -127,6 +147,9 @@ def recording(llm_utils: Any, simulation_module: Any) -> Iterator[None]:
             refusal = refusal_of(reply)
             if refusal:
                 raise ModelRefusal(f"the {collector.phase} model refused ({refusal})")
+            flag = proxy_flag(reply)
+            if flag:  # raised here, outside the client: counted once and never asked again
+                raise UnusableReply(f"the subscription proxy marked the {collector.phase} model's reply as {flag}")
         return reply
 
     def judged(*args: Any, **kwargs: Any) -> Any:
