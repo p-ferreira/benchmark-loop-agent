@@ -9,6 +9,7 @@ conversation whose thread made the call. Nothing else of upstream is changed.
 import contextvars
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
+from urllib.parse import unquote
 
 CUSTOMER = "customer"
 JUDGES = "judges"
@@ -29,10 +30,11 @@ class ModelRefusal(Exception):
 
 
 class UnusableReply(Exception):
-    """The subscription proxy marked a reply as incomplete or as served by another model; the conversation is unscored."""
+    """The subscription proxy marked a reply as incomplete or as served by another or an unnamed model; the conversation is unscored."""
 
 
 PROXY_STRICT_HEADER = {"X-AO-Proxy-Strict": "1"}  # sent with a call routed to the subscription proxy
+UNKNOWN_MODEL = "unknown"  # the serving model of a proxied reply for which the proxy named none
 
 
 def proxy_said(reply: Any) -> tuple[str | None, str | None]:
@@ -40,13 +42,16 @@ def proxy_said(reply: Any) -> tuple[str | None, str | None]:
 
     The customer's client keeps neither a response's status nor the model that served it; the proxy names both in
     response headers, which the client keeps beside the reply. Read only for a call that was routed to the proxy, and
-    never from the reply's text."""
+    never from the reply's text. The model's name is percent-encoded there, so that any name fits a header. When the
+    proxy named no model the serving model is ``unknown``, never the one that was asked for, and the reply is flagged
+    ``unknown-model``: the name the client's reply carries is copied from the request."""
     hidden = getattr(reply, "_hidden_params", None)
     headers = hidden.get("headers") if isinstance(hidden, dict) else None
-    if not isinstance(headers, dict):
-        return None, None
-    found = {str(name).lower(): value for name, value in headers.items()}
-    return found.get("x-ao-proxy-served-model"), found.get("x-ao-proxy-flag")
+    found = {str(name).lower(): value for name, value in headers.items()} if isinstance(headers, dict) else {}
+    served, flag = found.get("x-ao-proxy-served-model"), found.get("x-ao-proxy-flag")
+    if not isinstance(served, str) or not served:
+        return UNKNOWN_MODEL, flag or "unknown-model"
+    return unquote(served), flag
 
 
 def refusal_of(reply: Any) -> str | None:

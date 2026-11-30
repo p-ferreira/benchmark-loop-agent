@@ -95,9 +95,11 @@ class ScriptedLitellm:
             if self.fail_customer:
                 raise RuntimeError("the customer's provider is down")
             last = messages[-1]["content"] or ""
-            if not self.never_stop and FINAL_TEXT in last:
-                return model_response("###STOP###")
-            return model_response("Hello, I would like to change my order please.")
+            reply = model_response("###STOP###" if not self.never_stop and FINAL_TEXT in last
+                                   else "Hello, I would like to change my order please.")
+            if (kwargs.get("extra_headers") or {}).get("X-AO-Proxy-Strict") == "1":  # as the proxy answers: it names who served
+                reply._hidden_params = {"headers": {"x-ao-proxy-served-model": "gpt-6-sol", "x-ao-proxy-response-status": "completed"}}
+            return reply
         if "gpt-5.4-mini" in model:  # the natural-language assertions judge
             assertions = self.task.evaluation_criteria.nl_assertions or []
             return model_response(json.dumps({"results": [{"expectedOutcome": a, "metExpectation": True, "reasoning": "yes"}

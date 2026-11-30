@@ -1454,10 +1454,16 @@ class SubscriptionProxyTests(Base):
             return run_retail(self.directory, parameters, environment("openai"), self.agent), calls
 
     def test_a_reply_the_proxy_flagged_is_counted_once_under_the_model_that_served_it_and_unscored(self):
-        for flag, served in (("incomplete", "gpt-6-sol-2026-01-01"), ("other-model", "gpt-6-sol-mini")):
-            with self.subTest(flag):
+        for flag, sent, served in (("incomplete", "gpt-6-sol-2026-01-01", "gpt-6-sol-2026-01-01"),
+                                   ("other-model", "gpt-6-sol-mini", "gpt-6-sol-mini"),
+                                   ("other-model", "vendor%2Fgpt-6-sol-mini", "vendor/gpt-6-sol-mini"),  # as the proxy encodes it
+                                   ("other-model", None, "unknown"), ("unknown-model", None, "unknown")):  # the proxy named none
+            with self.subTest(flag=flag, sent=sent):
                 self.setUp()
-                records, calls = self.proxied_customer({"x-ao-proxy-flag": flag, "x-ao-proxy-served-model": served},
+                headers = {"x-ao-proxy-flag": flag, "x-ao-proxy-served-model": sent}
+                if flag == "unknown-model":  # no flag from the proxy either: the missing name alone holds the reply
+                    del headers["x-ao-proxy-flag"]
+                records, calls = self.proxied_customer({name: value for name, value in headers.items() if value is not None},
                                                        "(reply withheld by ao proxy)")
                 self.assertEqual(len(calls), 1)  # asked once
                 self.assertEqual(calls[0]["extra_headers"], {"X-AO-Proxy-Strict": "1"})
