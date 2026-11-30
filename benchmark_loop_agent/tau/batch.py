@@ -50,13 +50,14 @@ class RunParameters:
     rules: tuple[str, ...] = ()
     unseen: bool = False  # the tasks are those of upstream's base split outside the pinned subset
     subscription_proxy: str | None = None  # address of a local proxy that answers OpenAI requests from a subscription
+    proxy_roles: tuple[str, ...] = ("agent", "customer")  # which of the two the proxy may serve
 
     def proxied_roles(self) -> tuple[str, ...]:
         """The roles whose requests go to the proxy: the OpenAI ones among agent and customer. The judges never do."""
         if not self.subscription_proxy:
             return ()
         return tuple(role for role, openai in (("agent", self.provider == "openai"), ("customer", is_openai_model(self.user_model)))
-                     if openai)
+                     if openai and role in self.proxy_roles)
 
     def identity(self) -> dict[str, Any]:
         """Everything that decides which conversations a directory holds and how they were run."""
@@ -229,7 +230,7 @@ def check_environment(parameters: RunParameters, environment: Mapping[str, str])
     """Refuse, before any request, a run that lacks a key it needs or records a key as a model id."""
     key_env = PROVIDERS[parameters.provider].key_env
     if parameters.subscription_proxy and not parameters.proxied_roles():
-        raise ValueError("--subscription-proxy serves OpenAI models only, and neither the agent nor the customer is one")
+        raise ValueError("--subscription-proxy serves OpenAI models only, and no role it was given is one")
     needed = (CUSTOMER_KEY_ENV,) if "agent" in parameters.proxied_roles() else (key_env, CUSTOMER_KEY_ENV)  # the judges keep their key
     for variable in dict.fromkeys(needed):
         if not environment.get(variable):

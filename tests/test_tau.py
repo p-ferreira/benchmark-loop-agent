@@ -1399,16 +1399,28 @@ class SubscriptionProxyTests(Base):
 
     PROXY = "http://127.0.0.1:8317/v1"
 
-    def run_proxied(self, provider="openai", user_model="gpt-6-sol", env=None):
+    def run_proxied(self, provider="openai", user_model="gpt-6-sol", env=None, roles=("agent", "customer")):
         self.agent, self.litellm, self.keys = ScriptedAgent(TASK, provider), ScriptedLitellm(TASK), []
 
         def send(provider_name, api_key, request):
             self.keys.append(api_key)
             return self.agent(provider_name, api_key, request)
 
-        parameters = RunParameters(provider, "agent-model", user_model, (TASK_ID,), 1, 300, subscription_proxy=self.PROXY)
+        parameters = RunParameters(provider, "agent-model", user_model, (TASK_ID,), 1, 300, subscription_proxy=self.PROXY,
+                                   proxy_roles=roles)
         with mock.patch.object(UP.llm_utils, "completion", self.litellm):
             return run_retail(self.directory, parameters, environment(provider) if env is None else env, send)
+
+    def test_with_the_customer_alone_proxied_the_agent_keeps_its_key_and_its_charge(self):
+        records = self.run_proxied(roles=("customer",))
+        self.assertEqual(records[0]["outcome"], "pass")
+        self.assertNotIn("subscription-proxy", self.keys)  # the agent's requests carry the API key
+        customer = [c for c in self.litellm.calls if c["model"].endswith("gpt-6-sol")]
+        self.assertTrue(all(c["api_base"] == self.PROXY for c in customer))
+        self.assertEqual(batch.read_manifest(self.directory)["parameters"]["subscription_proxy"], {"roles": ["customer"]})
+        with self.assertRaises(ValueError):  # the agent's key is needed again
+            batch.check_environment(RunParameters("openai", "agent-model", "gpt-6-sol", (TASK_ID,), 1, 300,
+                                                  subscription_proxy=self.PROXY, proxy_roles=("customer",)), {})
 
     def test_the_agent_sends_no_api_key_and_the_customer_takes_the_responses_route_to_the_proxy(self):
         records = self.run_proxied()
