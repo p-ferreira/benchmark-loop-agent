@@ -32,20 +32,21 @@ class UnusableReply(Exception):
     """The subscription proxy marked a reply as incomplete or as served by another model; the conversation is unscored."""
 
 
-PROXY_FLAG = "[[ao-proxy:"  # what the proxy puts in place of a reply's text when asked with PROXY_STRICT_HEADER
-PROXY_STRICT_HEADER = {"X-AO-Proxy-Strict": "1"}
+PROXY_STRICT_HEADER = {"X-AO-Proxy-Strict": "1"}  # sent with a call routed to the subscription proxy
 
 
-def proxy_flag(reply: Any) -> str | None:
-    """What the subscription proxy said of a reply it would not pass as finished: ``incomplete`` or ``other-model``.
+def proxy_said(reply: Any) -> tuple[str | None, str | None]:
+    """The model the subscription proxy says served a reply, and its flag (``incomplete``, ``other-model``) if it set one.
 
-    The customer's client keeps neither a response's status nor the model that served it, so the proxy, asked with
-    ``PROXY_STRICT_HEADER``, sends a reply whose only text is the mark. The usage it carries is the real one."""
-    for choice in _get(reply, "choices") or []:
-        content = _get(_get(choice, "message"), "content")
-        if isinstance(content, str) and content.startswith(PROXY_FLAG):
-            return content[len(PROXY_FLAG):].rstrip("]") or "unnamed"
-    return None
+    The customer's client keeps neither a response's status nor the model that served it; the proxy names both in
+    response headers, which the client keeps beside the reply. Read only for a call that was routed to the proxy, and
+    never from the reply's text."""
+    hidden = getattr(reply, "_hidden_params", None)
+    headers = hidden.get("headers") if isinstance(hidden, dict) else None
+    if not isinstance(headers, dict):
+        return None, None
+    found = {str(name).lower(): value for name, value in headers.items()}
+    return found.get("x-ao-proxy-served-model"), found.get("x-ao-proxy-flag")
 
 
 def refusal_of(reply: Any) -> str | None:
@@ -75,14 +76,15 @@ class UsageCollector:
         self.calls: list[dict[str, Any]] = []
         self.simulation: Any = None  # the finished conversation handed to the judges, kept if they fail
 
-    def add(self, requested: str | None, reply: Any) -> None:
+    def add(self, requested: str | None, reply: Any, served: str | None = None) -> None:
+        """Note one reply. ``served`` is the model the subscription proxy named, which the client's reply does not keep."""
         usage = _get(reply, "usage")
         details = _get(usage, "prompt_tokens_details")
         completion_details = _get(usage, "completion_tokens_details")
         self.calls.append({
             "phase": self.phase,
             "model": normalise_model(requested),
-            "reported_model": _get(reply, "model"),
+            "reported_model": served or _get(reply, "model"),
             "prompt_tokens": _number(_get(usage, "prompt_tokens")),
             "completion_tokens": _number(_get(usage, "completion_tokens")),
             "cached_tokens": _number(_get(details, "cached_tokens")),
@@ -143,11 +145,11 @@ def recording(llm_utils: Any, simulation_module: Any) -> Iterator[None]:
         reply = completion(*args, **kwargs)
         collector = _current.get()
         if collector is not None:
-            collector.add(kwargs.get("model", args[0] if args else None), reply)  # usage first: a refusal still cost tokens
+            served, flag = proxy_said(reply) if kwargs.get("extra_headers") == PROXY_STRICT_HEADER else (None, None)
+            collector.add(kwargs.get("model", args[0] if args else None), reply, served)  # usage first: a refusal still cost tokens
             refusal = refusal_of(reply)
             if refusal:
                 raise ModelRefusal(f"the {collector.phase} model refused ({refusal})")
-            flag = proxy_flag(reply)
             if flag:  # raised here, outside the client: counted once and never asked again
                 raise UnusableReply(f"the subscription proxy marked the {collector.phase} model's reply as {flag}")
         return reply

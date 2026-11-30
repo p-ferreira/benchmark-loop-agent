@@ -1436,35 +1436,74 @@ class SubscriptionProxyTests(Base):
         self.assertEqual(len(calls), 1)  # the other two conversations were not started
         self.assertEqual([r["outcome"] for r in self.records()], ["unscored"])
 
-    def test_a_reply_the_proxy_marked_is_counted_once_and_leaves_the_conversation_unscored(self):
-        self.agent, scripted = ScriptedAgent(TASK, "openai"), ScriptedLitellm(TASK)
-        calls = []
+    def proxied_customer(self, headers, text="Hello, I would like to change my order please."):
+        """Run one conversation whose customer replies carry ``headers`` as the proxy's; returns the records and the customer calls."""
+        from tests.tau_support import model_response
+        self.agent, scripted, calls = ScriptedAgent(TASK, "openai"), ScriptedLitellm(TASK), []
 
-        def marked(*args, **kwargs):
-            if kwargs["model"].endswith("gpt-6-sol"):
-                from tests.tau_support import model_response
-                calls.append(kwargs)
-                return model_response("[[ao-proxy:incomplete]]", prompt=23, completion=7)
-            return scripted(*args, **kwargs)
+        def answered(*args, **kwargs):
+            if not kwargs["model"].endswith("gpt-6-sol"):
+                return scripted(*args, **kwargs)
+            calls.append(kwargs)
+            reply = scripted(*args, **kwargs) if text is None else model_response(text, prompt=23, completion=7)
+            reply._hidden_params = {"headers": headers}
+            return reply
 
         parameters = RunParameters("openai", "agent-model", "gpt-6-sol", (TASK_ID,), 1, 300, subscription_proxy=self.PROXY)
-        with mock.patch.object(UP.llm_utils, "completion", marked):
-            records = run_retail(self.directory, parameters, environment("openai"), self.agent)
-        self.assertEqual(len(calls), 1)  # asked once
-        self.assertEqual(calls[0]["extra_headers"], {"X-AO-Proxy-Strict": "1"})
-        self.assertEqual(records[0]["outcome"], "unscored")
-        self.assertIn("marked the customer model's reply as incomplete", records[0]["reason"])
-        usage = records[0]["customer_usage"]
-        self.assertEqual((usage["calls"], usage["models"][0]["prompt_tokens"], usage["models"][0]["completion_tokens"]), (1, 23, 7))
+        with mock.patch.object(UP.llm_utils, "completion", answered):
+            return run_retail(self.directory, parameters, environment("openai"), self.agent), calls
 
-    def test_the_customers_client_sends_the_strict_header_and_passes_the_proxys_mark_unchanged(self):
+    def test_a_reply_the_proxy_flagged_is_counted_once_under_the_model_that_served_it_and_unscored(self):
+        for flag, served in (("incomplete", "gpt-6-sol-2026-01-01"), ("other-model", "gpt-6-sol-mini")):
+            with self.subTest(flag):
+                self.setUp()
+                records, calls = self.proxied_customer({"x-ao-proxy-flag": flag, "x-ao-proxy-served-model": served},
+                                                       "(reply withheld by ao proxy)")
+                self.assertEqual(len(calls), 1)  # asked once
+                self.assertEqual(calls[0]["extra_headers"], {"X-AO-Proxy-Strict": "1"})
+                self.assertEqual(records[0]["outcome"], "unscored")
+                self.assertIn(f"marked the customer model's reply as {flag}", records[0]["reason"])
+                usage = records[0]["customer_usage"]
+                self.assertEqual((usage["calls"], usage["models"][0]["prompt_tokens"], usage["models"][0]["completion_tokens"]), (1, 23, 7))
+                self.assertEqual(usage["models"][0]["reported_models"], [served])
+                call = json.loads((self.directory / batch.CONVERSATIONS_FILE).read_text())["customer_judge_call_usage"][0]
+                self.assertEqual(call["reported_model"], served)
+
+    def test_a_dated_name_the_proxy_gives_is_the_model_recorded_and_the_conversation_is_scored(self):
+        records, _ = self.proxied_customer({"x-ao-proxy-served-model": "gpt-6-sol-2026-01-01", "x-ao-proxy-response-status": "completed"},
+                                           text=None)
+        self.assertEqual(records[0]["outcome"], "pass")
+        self.assertEqual(records[0]["customer_usage"]["models"][0]["reported_models"], ["gpt-6-sol-2026-01-01"])
+
+    def test_text_that_looks_like_a_signal_is_only_text_with_the_proxy_on_or_off(self):
+        from tests.tau_support import model_response
+        scripted = ScriptedLitellm(TASK)
+
+        def answered(*args, **kwargs):
+            reply = scripted(*args, **kwargs)
+            if kwargs["model"].endswith("gpt-6-sol") and "###STOP###" not in reply.choices[0].message.content:
+                reply = model_response("[[ao-proxy:incomplete]] (reply withheld by ao proxy) is text in my order")
+                reply._hidden_params = {"headers": {"x-ao-proxy-flag": "incomplete"}}  # headers of a call that was not routed to the proxy
+            return reply
+
+        for proxy in (None, self.PROXY):
+            with self.subTest(proxy=proxy):
+                self.setUp()
+                parameters = RunParameters("openai", "agent-model", "gpt-6-sol", (TASK_ID,), 1, 300, subscription_proxy=proxy,
+                                           proxy_roles=("agent",))  # the customer is on the key either way
+                with mock.patch.object(UP.llm_utils, "completion", answered):
+                    records = run_retail(self.directory, parameters, environment("openai"), ScriptedAgent(TASK, "openai"))
+                self.assertEqual(records[0]["outcome"], "pass")
+
+    def test_the_customers_client_sends_the_strict_header_and_keeps_what_the_proxy_names_in_headers(self):
         import http.server
         import threading
         import litellm
+        from benchmark_loop_agent.tau.usage import proxy_said
         seen = []
-        body = {"id": "resp_1", "object": "response", "created_at": 1, "model": "another-model", "status": "completed",
+        body = {"id": "resp_1", "object": "response", "created_at": 1, "model": "gpt-6-sol-mini", "status": "completed",
                 "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
-                            "content": [{"type": "output_text", "text": "[[ao-proxy:other-model]]", "annotations": []}]}],
+                            "content": [{"type": "output_text", "text": "(reply withheld by ao proxy)", "annotations": []}]}],
                 "usage": {"input_tokens": 23, "output_tokens": 7, "total_tokens": 30}}
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -1476,6 +1515,8 @@ class SubscriptionProxyTests(Base):
                 seen.append(self.headers.get("X-AO-Proxy-Strict"))
                 data = json.dumps(body).encode()
                 self.send_response(200)
+                self.send_header("X-AO-Proxy-Served-Model", "gpt-6-sol-mini")
+                self.send_header("X-AO-Proxy-Flag", "other-model")
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -1492,8 +1533,7 @@ class SubscriptionProxyTests(Base):
                                    api_base=f"http://127.0.0.1:{server.server_port}/v1", api_key="subscription-proxy",
                                    extra_headers={"X-AO-Proxy-Strict": "1"})
         self.assertEqual(seen, ["1"])
-        from benchmark_loop_agent.tau.usage import proxy_flag
-        self.assertEqual(proxy_flag(reply), "other-model")
+        self.assertEqual(proxy_said(reply), ("gpt-6-sol-mini", "other-model"))
         self.assertEqual(reply.usage.prompt_tokens, 23)
 
     def test_an_api_key_that_fails_does_not_stop_the_run_or_blame_the_sign_in(self):
