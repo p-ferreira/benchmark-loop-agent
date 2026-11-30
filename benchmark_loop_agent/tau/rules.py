@@ -18,13 +18,16 @@ they can be run on recorded conversations.
                   asks the customer for the state or country is held with the state looked up from the ZIP code.
 ``handover-once`` the first transfer made before the customer asked for a person is refused, once in a conversation:
                   the model must say what it cannot do and ask whether there is anything else.
+``receipt``       the store's tool prints every item changed by one ``modify_pending_order_items`` call with the options
+                  and price of the last one. When a result shows the submitted item ids and that repeated print, the
+                  model is shown the result with a note that says so, so that it does not take it for corrupted data.
 """
 
 import json
 import re
 from typing import Any
 
-RULES = ("offers", "order-lock", "payment", "address", "handover-once")
+RULES = ("offers", "order-lock", "payment", "address", "handover-once", "receipt")
 HEADER = "Check by the system. This is not a message from the customer, and the customer does not see it."
 Items = list[dict[str, Any]]
 Calls = list[dict[str, Any]]
@@ -425,6 +428,39 @@ def first_early_transfer(items: Items, calls: Calls, asked_for_a_person: bool) -
     return not any(call["name"] == HANDOVER_TOOL for item in items if item["role"] == "assistant" for call in item["calls"])
 
 
+# --- receipt ----------------------------------------------------------------------------------
+
+RECEIPT_NOTE = (
+    HEADER + " The order lists the replacement item IDs submitted in this call. The response repeats the last "
+    "replacement's options and price across the changed lines. Use the catalogue for variant details. Continue with "
+    "any outstanding request.")
+
+
+def receipt(call: dict[str, Any], text: str) -> bool:
+    """A successful change of several items whose result carries the submitted ids and the repeated print."""
+    arguments = call["arguments"] if isinstance(call.get("arguments"), dict) else {}
+    new = [str(item) for item in arguments.get("new_item_ids") or []]
+    if call["name"] != PENDING_CHANGE or len(set(new)) < 2:
+        return False
+    order = _json(text)
+    if not isinstance(order, dict) or order.get("order_id") != arguments.get("order_id") or "item modified" not in str(order.get("status")):
+        return False
+    lines = [line for line in order.get("items") or [] if isinstance(line, dict)]
+    ids = [str(line.get("item_id")) for line in lines]
+    if any(ids.count(item) < new.count(item) for item in set(new)):
+        return False
+    changed = [line for line in lines if str(line.get("item_id")) in new]
+    last = next(line for line in changed if str(line.get("item_id")) == new[-1])
+    return all(line.get("options") == last.get("options") and line.get("price") == last.get("price") for line in changed)
+
+
+def with_receipts(items: Items) -> Items:
+    """``items`` as the model is sent them: the note after each result ``receipt`` recognises. Nothing else is changed."""
+    calls = {call["id"]: call for item in items if item["role"] == "assistant" for call in item["calls"] if call["name"] == PENDING_CHANGE}
+    return [{**item, "text": item["text"] + "\n\n" + RECEIPT_NOTE}
+            if item["role"] == "tool" and item["id"] in calls and receipt(calls[item["id"]], item["text"]) else item for item in items]
+
+
 # --- one turn of the agent under the rules ------------------------------------------------------
 
 MAX_ROUNDS = 8  # searches and holds in one turn before the turn is given up as unscored
@@ -501,7 +537,8 @@ def turn(rules: tuple[str, ...], base: Items, tools: list[dict[str, Any]], ask: 
     items = with_local(base, state)
 
     def shown() -> Items:
-        return shown_items(items) if offers else items
+        sent = shown_items(items) if offers else items
+        return with_receipts(sent) if "receipt" in rules else sent
 
     text, calls = ask(shown(), tools)
     for _ in range(MAX_ROUNDS):
