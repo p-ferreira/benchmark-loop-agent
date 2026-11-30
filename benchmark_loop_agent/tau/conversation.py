@@ -111,11 +111,27 @@ def run_attempt(config: Any, task: Any, seed: int, settings: Settings, environme
                                     "announced_without_tool": usage.handover_announced}
     if settings.rules:  # each reply held and asked again, by rule; the agent's own searches; address calls corrected
         fields["agent_rules"] = usage.rules.record()
-    conversation = {"messages": _messages(simulation, usage), "partial": partial, "reward_info": _reward_info(simulation),
+    conversation = {"messages": unpriced(_messages(simulation, usage), settings.proxied), "partial": partial, "reward_info": _reward_info(simulation),
                     "agent_call_usage": [call.to_dict() for call in usage.calls]}
     if settings.proxied:  # each customer and judge reply by itself, so that a response the subscription served can be told apart
         conversation["customer_judge_call_usage"] = [dict(call) for call in collector.calls]
     return {"fields": redact(fields, secrets), "conversation": redact(conversation, secrets)}
+
+
+PROXIED_MESSAGE_ROLES = {"agent": "assistant", "customer": "user"}  # the role a proxied role's replies carry in the conversation
+
+
+def unpriced(messages: list[Any], proxied: tuple[str, ...]) -> list[Any]:
+    """The messages with no dollar figure on a reply the subscription served, and the route named instead.
+
+    Upstream prices each reply from its own table and writes 0.0 when it cannot: for a reply that was not charged that
+    figure would read as a price."""
+    roles = {PROXIED_MESSAGE_ROLES[role] for role in proxied}
+    for message in messages:
+        if isinstance(message, dict) and message.get("role") in roles and message.get("usage") is not None:
+            message["cost"] = None
+            message["served_by"] = "subscription"
+    return messages
 
 
 def _components(info: Any) -> dict[str, Any]:

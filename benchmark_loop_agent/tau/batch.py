@@ -50,7 +50,7 @@ class RunParameters:
     rules: tuple[str, ...] = ()
     unseen: bool = False  # the tasks are those of upstream's base split outside the pinned subset
     subscription_proxy: str | None = None  # address of a local proxy that answers OpenAI requests from a subscription
-    proxy_roles: tuple[str, ...] = ("agent", "customer")  # which of the two the proxy may serve
+    proxy_roles: tuple[str, ...] = ("customer",)  # which of agent and customer the proxy may serve
 
     def proxied_roles(self) -> tuple[str, ...]:
         """The roles whose requests go to the proxy: the OpenAI ones among agent and customer. The judges never do."""
@@ -226,6 +226,9 @@ def write_manifest(directory: Path, parameters: dict[str, Any], session: dict[st
     _write_atomically(path, json.dumps(manifest, indent=2) + "\n")
 
 
+SIGN_IN_MARKS = ("Codex sign-in", "AuthenticationError")  # what an unscored reason holds when the proxy's sign-in was refused
+
+
 def check_environment(parameters: RunParameters, environment: Mapping[str, str]) -> None:
     """Refuse, before any request, a run that lacks a key it needs or records a key as a model id."""
     key_env = PROVIDERS[parameters.provider].key_env
@@ -283,10 +286,17 @@ def run_retail(directory: Path, parameters: RunParameters, environment: Mapping[
     retrying = with_retries(counting(send), sleep=sleep)  # counted beneath the retries: every dispatch is a call
     register_agent()  # once, before any worker starts
 
+    sign_in_refused = threading.Event()  # the proxy's sign-in was refused: no further conversation is started
+
     def work(job: tuple[str, int]) -> None:
         task_id, trial = job
+        if sign_in_refused.is_set():
+            return  # left without a record, so that the same command runs it once the sign-in is renewed
         attempt = run_attempt(config, tasks[task_id], seeds[trial], settings, environment, retrying)
         store.put(attempt["fields"], attempt["conversation"], task_id, trial, seeds[trial])
+        reason = attempt["fields"].get("reason") or ""
+        if proxied and attempt["fields"]["outcome"] == "unscored" and any(mark in reason for mark in SIGN_IN_MARKS):
+            sign_in_refused.set()
 
     pool = ThreadPoolExecutor(max_workers=max(1, parameters.concurrency))
     try:
@@ -300,4 +310,8 @@ def run_retail(directory: Path, parameters: RunParameters, environment: Mapping[
     finally:
         session.update(ended_at=now(), wall_seconds=round(time.perf_counter() - started, 3))
         write_manifest(directory, identity, session, run_id)
+    if sign_in_refused.is_set():
+        raise RuntimeError("the subscription proxy's sign-in was refused, so the run stopped and started no further conversation. "
+                           "Open Codex once on this machine (`codex`), which renews the sign-in, then run the same command again: "
+                           "what was scored is kept and the rest is run.")
     return [store.records[key] for key in sorted(store.records) if key[0] in parameters.task_ids and key[1] < parameters.trials]

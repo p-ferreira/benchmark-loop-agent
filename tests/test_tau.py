@@ -1411,6 +1411,35 @@ class SubscriptionProxyTests(Base):
         with mock.patch.object(UP.llm_utils, "completion", self.litellm):
             return run_retail(self.directory, parameters, environment(provider) if env is None else env, send)
 
+    def test_a_saved_reply_the_subscription_served_carries_no_dollar_figure(self):
+        self.run_proxied(roles=("customer",))
+        conversation = json.loads((self.directory / batch.CONVERSATIONS_FILE).read_text())
+        served = [m for m in conversation["messages"] if m.get("served_by") == "subscription"]
+        self.assertTrue(served)
+        self.assertTrue(all(m["role"] == "user" and m["cost"] is None for m in served))
+        self.assertTrue(all(m.get("served_by") == "subscription" for m in conversation["messages"]
+                            if m["role"] == "user" and m.get("usage") is not None))
+
+    def test_a_refused_sign_in_stops_the_run_and_says_how_to_renew_it(self):
+        self.agent, self.litellm = ScriptedAgent(TASK, "openai"), ScriptedLitellm(TASK)
+        calls = []
+
+        def refused(*args, **kwargs):
+            calls.append(kwargs.get("model"))
+            raise RuntimeError("AuthenticationError: The Codex sign-in was refused or could not be read.")
+
+        parameters = RunParameters("openai", "agent-model", "gpt-6-sol", (TASK_ID,), 3, 300, concurrency=1,
+                                   subscription_proxy=self.PROXY)
+        with mock.patch.object(UP.llm_utils, "completion", refused), self.assertRaises(RuntimeError) as raised:
+            run_retail(self.directory, parameters, environment("openai"), self.agent)
+        self.assertIn("Open Codex once", str(raised.exception))
+        self.assertEqual(len(calls), 1)  # the other two conversations were not started
+        self.assertEqual([r["outcome"] for r in self.records()], ["unscored"])
+
+    def test_the_customer_is_the_role_proxied_unless_roles_are_named(self):
+        self.assertEqual(RunParameters("openai", "agent-model", "gpt-6-sol", (TASK_ID,), 1, 300,
+                                       subscription_proxy=self.PROXY).proxied_roles(), ("customer",))
+
     def test_with_the_customer_alone_proxied_the_agent_keeps_its_key_and_its_charge(self):
         records = self.run_proxied(roles=("customer",))
         self.assertEqual(records[0]["outcome"], "pass")

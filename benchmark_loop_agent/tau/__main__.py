@@ -48,11 +48,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--unseen", action="store_true",
                         help="run the retail tasks of upstream's base split that are not in the pinned subset (64 tasks)")
     parser.add_argument("--subscription-proxy", metavar="URL",
-                        help="send the OpenAI requests of the agent and of the customer to a proxy on this machine that answers them "
-                             "from a subscription sign-in (for example http://127.0.0.1:8317/v1); the judges keep the API key "
+                        help="send the customer's OpenAI requests to a proxy on this machine that answers them from a subscription "
+                             "sign-in (for example http://127.0.0.1:8317/v1); the agent and the judges keep the API key "
                              "(off by default)")
-    parser.add_argument("--proxy-roles", nargs="+", choices=("agent", "customer"), default=("agent", "customer"), metavar="ROLE",
-                        help="with --subscription-proxy, the roles it serves: agent, customer or both (default: both)")
+    parser.add_argument("--proxy-roles", nargs="+", choices=("agent", "customer"), metavar="ROLE",
+                        help="with --subscription-proxy, the roles it serves: customer, agent or both (default: customer; an agent "
+                             "the subscription serves is not the API's agent)")
     parser.add_argument("--seed", type=int, default=300, help="seed of the trial seeds, as upstream's runner (default: 300)")
     parser.add_argument("--report", type=Path, metavar="DIR", help="write the report of a finished or partial run directory and stop")
     parser.add_argument("--rates", type=Path, default=RATES_FILE, metavar="FILE",
@@ -106,7 +107,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.limit is not None:
             ids = ids[:args.limit]
         proxy = loopback_address(args.subscription_proxy) if args.subscription_proxy else None
-        parameters = RunParameters(args.provider, model, args.user_model, tuple(ids), args.trials, args.seed, instruction, args.concurrency, args.finish_check, args.handover_rule, chosen_rules, args.unseen, proxy, tuple(args.proxy_roles))
+        if args.proxy_roles and not proxy:
+            parser.error("--proxy-roles needs --subscription-proxy: without it every role is on the API key")
+        parameters = RunParameters(args.provider, model, args.user_model, tuple(ids), args.trials, args.seed, instruction, args.concurrency, args.finish_check, args.handover_rule, chosen_rules, args.unseen, proxy, tuple(dict.fromkeys(args.proxy_roles or ("customer",))))
         send = functools.partial(send_request, base_url=proxy) if "agent" in parameters.proxied_roles() else send_request
         records = run_retail(args.output_dir, parameters, environment, send)
     except (ValueError, RuntimeError) as error:

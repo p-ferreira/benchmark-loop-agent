@@ -595,19 +595,22 @@ holds and the corrections. `--rules` cannot be combined with `--finish-check` or
 
 **The other retail tasks (`--unseen`).** Runs the 64 tasks of upstream's base split that are outside `retail_50`.
 
-**The subscription proxy (`--subscription-proxy URL`, off by default).** Sends the OpenAI requests of the agent and of the
-customer to a proxy on this machine that answers them from a subscription sign-in, not from the API key (`ao proxy` of
-`p-ferreira/agent-system-lab`, for example `http://127.0.0.1:8317/v1`). Only an `http` address on this machine is accepted.
-The agent's request is the same one, sent to another address with a placeholder in place of the key. The customer's calls take
+**The subscription proxy (`--subscription-proxy URL`, off by default).** Sends the customer's OpenAI requests to a proxy on
+this machine that answers them from a subscription sign-in, not from the API key (`ao proxy` of `p-ferreira/agent-system-lab`,
+for example `http://127.0.0.1:8317/v1`). Only an `http` address on this machine is accepted. The customer's calls take
 upstream's own Responses route (`openai/responses/<model>`), the only API such a proxy speaks, and carry the address
-themselves; the judges' calls carry neither and keep the API key, so `OPENAI_API_KEY` is still needed. No model is exchanged
-for another: one the subscription does not serve is refused, and the conversation is unscored. An Anthropic agent keeps its
-key and only the customer is proxied. `--proxy-roles customer` (or `agent`) sends that role alone and leaves the other on its
-key: on November 29, 2026 the subscription answered `gpt-6-luna` with about a fifth of the reasoning the API gives the same
-request, and `gpt-6-sol` as the customer with the same. `run.json` names the roles under `subscription_proxy` (the address is not recorded, so
-a run resumed on another port is the same run; a directory run without the option is not resumed with it), each line of
-`conversations.jsonl` gains `customer_judge_call_usage` (the customer's and the judges' replies one by one), and the report
-prints "not charged (subscription)" for a proxied role and prices the others alone.
+themselves; the judges' calls carry neither and keep the API key, as the agent does, so `OPENAI_API_KEY` is still needed.
+No model is exchanged for another: one the subscription does not serve is refused, and the conversation is unscored.
+`--proxy-roles agent customer` sends the agent's requests there too (the same request, to another address, with a placeholder
+in place of the key), and `--proxy-roles agent` the agent's alone. That is for reproducing `results/phase-2/tau-retail-proxy`:
+on November 29, 2026 the subscription answered `gpt-6-luna` with about a fifth of the reasoning the API gives the same
+request, and the run with that agent fell outside the bounds fixed beforehand. `--proxy-roles` without the address is refused.
+`run.json` names the roles under `subscription_proxy` (the address is not recorded, so a run resumed on another port is the
+same run; a directory run without the option, or with other roles, is not resumed with it), each line of `conversations.jsonl`
+gains `customer_judge_call_usage` (the customer's and the judges' replies one by one), a saved reply the subscription served
+has `served_by: subscription` and no `cost`, and the report prints "not charged (subscription)" for a proxied role and prices
+the others alone. When the proxy's sign-in is refused the run starts no further conversation and says how to renew it; the
+same command then runs the rest.
 
 **The task set.** `retail_50.json` must hash to the digest written in `benchmark_loop_agent/tau/upstream.py` **and** to the
 one upstream's manifest records for the subset (`dc7490f0…f2be`), and the 50 task identifiers are read from those very
