@@ -147,7 +147,8 @@ def build_report(directory: Path, rates_path: Path = RATES_FILE) -> str:
             f"- agent `{agent_model}` ({parameters['provider']}); customer `{parameters['user_model']}` with reasoning "
             f"`{parameters['customer_reasoning']['reasoning_effort']}`; judges: upstream's defaults",
             f"- trials {trials}, seed {parameters['seed']}",
-            *([f"- subscription proxy: the {' and the '.join(parameters['subscription_proxy']['roles'])} were served by a "
+            *([f"- subscription proxy: the {' and the '.join(parameters['subscription_proxy']['roles'])} "
+               f"{'were' if len(parameters['subscription_proxy']['roles']) > 1 else 'was'} served by a "
                "subscription sign-in through a local proxy; the judges by the API key"] if parameters.get("subscription_proxy") else []),
             "- instructions: " + (f"SHA-256 `{instructions['sha256']}`, {instructions['bytes']} bytes" if instructions else "none (upstream's policy only)"),
             *(["- task set: the retail tasks of upstream's base split outside the pinned subset"] if parameters.get("task_set") else []),
@@ -201,7 +202,7 @@ def build_report(directory: Path, rates_path: Path = RATES_FILE) -> str:
     charged = tuple(c for c in COMPONENTS if c not in free)
     if free:
         out += [f"The requests of the {' and the '.join(free)} went to the subscription proxy: not charged, and no dollar figure is "
-                f"made for them. The figures below are for the {', '.join(charged)} alone.", ""]
+                f"made for them. The figures below are for the {' and the '.join(charged)} alone.", ""]
     scored_items = [i for r in scored for i in usage_items(r, agent_model)]
     if scored:
         total, unpriced = price(scored_items, rates, charged)
