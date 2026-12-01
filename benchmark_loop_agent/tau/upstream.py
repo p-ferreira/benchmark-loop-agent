@@ -100,7 +100,6 @@ def load() -> SimpleNamespace:
     # Upstream's own default log level. Its price lookup logs an error for a model litellm has no price for
     # (every model newer than the pinned litellm); bla prices from its own rates file, so that line is dropped.
     logger.add(sys.stderr, level="ERROR", filter=lambda record: "isn't mapped yet" not in record["message"])
-    from tau2.config import DEFAULT_BENCHMARK_USER_ARGS
     from tau2.data_model.simulation import TerminationReason, TextRunConfig
     from tau2.registry import registry
     from tau2.runner import simulation as simulation_module
@@ -110,7 +109,7 @@ def load() -> SimpleNamespace:
     from tau2.task_subsets.store import load_subset, verify_subset
     from tau2.utils import llm_utils
     _loaded = SimpleNamespace(
-        DEFAULT_BENCHMARK_USER_ARGS=DEFAULT_BENCHMARK_USER_ARGS, TerminationReason=TerminationReason, TextRunConfig=TextRunConfig,
+        TerminationReason=TerminationReason, TextRunConfig=TextRunConfig,
         registry=registry, simulation_module=simulation_module, load_run_tasks=_load_run_tasks, run_single_task=run_single_task,
         agent_domain_policy=agent_domain_policy, build_environment=build_environment, binding_revision=binding_revision,
         load_cell_language=load_cell_language, load_manifest=load_manifest, load_subset=load_subset, verify_subset=verify_subset,
@@ -124,8 +123,8 @@ def prepare(task_ids: list[str], agent_model: str, customer_route: str, trials: 
 
     This does for one cell what upstream's ``resolve_configs`` does for each cell of a released
     benchmark (its own ``load_cell_language``, the binding revision its manifest records, the
-    customer defaults of a released benchmark); the other languages and domains of the manifest
-    are not vendored and not run. The agent is ``AGENT_NAME``, which ``agent.register_agent`` registers (tests pass ``llm_agent``, upstream's own).
+    cell configuration). Bla leaves customer reasoning at the provider default. The other languages and domains
+    of the manifest are not vendored and not run. The agent is ``AGENT_NAME``, which ``agent.register_agent`` registers (tests pass ``llm_agent``, upstream's own).
     """
     upstream = load()
     subset = upstream.load_subset(SUBSET_NAME)  # upstream's own checks of the frozen subset
@@ -142,7 +141,7 @@ def prepare(task_ids: list[str], agent_model: str, customer_route: str, trials: 
     if missing:
         raise TaskSetError(f"tasks missing from upstream's retail data: {', '.join(missing)}")
     template = upstream.TextRunConfig(agent=agent, llm_agent=agent_model, llm_user=customer_route,
-                                      llm_args_user={**upstream.DEFAULT_BENCHMARK_USER_ARGS, **(customer_args or {})}, num_trials=trials, seed=seed)
+                                      llm_args_user=dict(customer_args or {}), num_trials=trials, seed=seed)
     values = template.template_values()
     values.update(domain=DOMAIN, language=LANGUAGE, task_set_name=None, task_split_name=None,
                   task_ids=[local[i] for i in task_ids], num_tasks=None, num_trials=trials, auto_resume=False,

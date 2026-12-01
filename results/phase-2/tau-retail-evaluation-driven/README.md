@@ -1,5 +1,7 @@
 # Phase 2: the retail rules against a plain run on tasks they were not fitted to, with repeats
 
+**December 1, 2026 correction.** The `gpt-6-sol` customer used provider-default reasoning. The pinned LiteLLM client dropped the setting labelled `low` in the saved manifests and reports. See the [retail customer reasoning correction](../../retail-customer-reasoning.md).
+
 Work of `p-ferreira/agent-system-lab#301`. `gpt-6-luna` on τ-bench retail, four trials, the customer `gpt-6-sol` served by a Codex subscription through `ao proxy` (`--subscription-proxy … --proxy-roles customer`), the agent and the judges on the API key. Run on November 30 and December 1, 2026. The protocols, written before each step, and the readings are in that repository under `docs/experiments/2026-11-tau-retail-noise-and-bounds.md`, `…-evaluation-driven-rounds.md` and `…-evaluation-driven-test.md`.
 
 The design under test: `--rules offers,order-lock,address,handover-once,receipt`. The first four are #268's (`../tau-retail-rules`); `receipt` is new: upstream's tool prints every item changed by one `modify_pending_order_items` call with the options and price of the last one, the model took that for corrupted data and transferred the customer, and the rule shows the result with a note that says what the print is.

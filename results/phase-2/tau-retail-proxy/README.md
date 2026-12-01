@@ -1,5 +1,7 @@
 # Phase 2: retail through the subscription proxy
 
+**December 1, 2026 correction.** The `gpt-6-sol` customer used provider-default reasoning. The pinned LiteLLM client dropped the setting labelled `low` in the saved manifests and reports. See the [retail customer reasoning correction](../../retail-customer-reasoning.md).
+
 `gpt-6-luna` on the 50 English retail tasks, four trials, without an instruction, with requests answered by a Codex subscription sign-in through `ao proxy` of `p-ferreira/agent-system-lab` (`--subscription-proxy`), run on November 29 and 30, 2026 under the protocol of `p-ferreira/agent-system-lab#300` (`docs/experiments/2026-11-tau-retail-subscription-proxy.md` there). The question: can such a run stand beside the two recorded runs on the API key? Customer `gpt-6-sol`, seed 300, judges on the API key in every run.
 
 | Run | Passed | Tasks passed in all 4 trials | Agent output tokens per call | Charged, by this repository's estimate |

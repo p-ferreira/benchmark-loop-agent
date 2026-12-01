@@ -1,5 +1,7 @@
 # Phase 1: raw baselines on τ-bench retail
 
+**December 1, 2026 correction.** The `gpt-6-sol` customer used provider-default reasoning. The pinned LiteLLM client dropped the setting labelled `low` in the saved manifests and reports. See the [retail customer reasoning correction](../../retail-customer-reasoning.md).
+
 Four models, with no instruction file, on the 50 English retail tasks of the text benchmark of `sierra-research/tau2-bench` (release `v2.0.0`, commit `989d3285ae669e49503324bdb9981bf14fccedeb`), run with the retail command of this repository at commit `0660e78` on November 25, 2026. Tracked in `p-ferreira/agent-system-lab#239`; the protocol, written before the runs, is `docs/experiments/2026-11-tau-retail-baselines.md` in that repository.
 
 The customer is `gpt-6-sol` in every run. The judge is upstream's default for written assertions, `gpt-5.4-mini-2026-03-17`; upstream's other judge was not called by any conversation.

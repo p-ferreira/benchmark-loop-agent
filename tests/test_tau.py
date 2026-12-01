@@ -528,6 +528,34 @@ class ResumeTests(Base):
         self.run_retail(send=lambda *a: refusal, trials=2)
         return refusal
 
+    def test_a_legacy_gpt_6_sol_run_reports_and_resumes_at_provider_default(self):
+        self.run_retail(send=lambda *args: openai_reply(calls=[("no_such_tool", {})]))
+        manifest = batch.read_manifest(self.directory)
+        manifest["parameters"]["customer_reasoning"] = {"reasoning_effort": "low"}
+        (self.directory / batch.MANIFEST_FILE).write_text(json.dumps(manifest))
+
+        report = build_report(self.directory)
+        self.assertIn("provider-default reasoning", report)
+        self.assertIn("legacy manifest", report)
+        self.assertEqual(batch.read_manifest(self.directory), manifest)
+        self.run_retail()
+        resumed = batch.read_manifest(self.directory)
+        self.assertEqual(resumed["run_id"], manifest["run_id"])
+        self.assertEqual(resumed["parameters"]["customer_reasoning"], {"mode": "provider-default"})
+        self.assertEqual([(record["outcome"], record["attempt"]) for record in self.records()], [("pass", 2)])
+
+    def test_a_legacy_run_with_another_customer_cannot_be_assumed_to_use_the_default(self):
+        model = "gpt-5.4-mini-2026-03-17"
+        self.run_retail(send=lambda *args: openai_reply(calls=[("no_such_tool", {})]), user_model=model)
+        manifest = batch.read_manifest(self.directory)
+        manifest["parameters"]["customer_reasoning"] = {"reasoning_effort": "low"}
+        (self.directory / batch.MANIFEST_FILE).write_text(json.dumps(manifest))
+
+        self.assertIn("reasoning request unverified", build_report(self.directory))
+        with self.assertRaisesRegex(ValueError, "different options"):
+            self.run_retail(user_model=model)
+        self.assertEqual(batch.read_manifest(self.directory), manifest)
+
     def test_a_second_run_runs_only_what_is_missing_or_unscored(self):
         self.run_retail(trials=2)
         self.assertEqual([r["outcome"] for r in self.records()], ["pass", "pass"])
@@ -1670,6 +1698,23 @@ class SubscriptionProxyTests(Base):
                                    proxy_roles=roles)
         with mock.patch.object(UP.llm_utils, "completion", self.litellm):
             return run_retail(self.directory, parameters, environment(provider) if env is None else env, send)
+
+    def test_customer_requests_and_new_records_use_provider_default_reasoning_on_both_routes(self):
+        for proxy in (None, self.PROXY):
+            with self.subTest(proxy=proxy):
+                directory = self.directory / ("subscription" if proxy else "api")
+                parameters = RunParameters("openai", "agent-model", "gpt-6-sol", (TASK_ID,), subscription_proxy=proxy)
+                scripted = ScriptedLitellm(TASK)
+                with mock.patch.object(UP.llm_utils, "completion", scripted):
+                    run_retail(directory, parameters, environment(), ScriptedAgent(TASK))
+
+                route = "openai/responses/gpt-6-sol" if proxy else "openai/gpt-6-sol"
+                customer_calls = [call for call in scripted.calls if call["model"] == route]
+                self.assertTrue(customer_calls)
+                for call in customer_calls:
+                    self.assertFalse({"reasoning_effort", "reasoning"} & call.keys())
+                self.assertEqual(batch.read_manifest(directory)["parameters"]["customer_reasoning"], {"mode": "provider-default"})
+                self.assertIn("provider-default reasoning", build_report(directory))
 
     def test_a_saved_reply_the_subscription_served_carries_no_dollar_figure(self):
         self.run_proxied(roles=("customer",))

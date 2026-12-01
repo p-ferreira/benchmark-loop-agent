@@ -1,5 +1,7 @@
 # Phase 2: a hand-over rule for `gpt-6-luna` on retail
 
+**December 1, 2026 correction.** The `gpt-6-sol` customer used provider-default reasoning. The pinned LiteLLM client dropped the setting labelled `low` in the saved manifests and reports. See the [retail customer reasoning correction](../../retail-customer-reasoning.md).
+
 Work of `p-ferreira/agent-system-lab#268`. With `--handover-rule` the transfer tool is sent to the model only after the customer asks for a person (see the README of the repository).
 
 ## Replay, no model call

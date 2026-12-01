@@ -1,5 +1,7 @@
 # Phase 2: retail rules in code for `gpt-6-luna` (`--rules`)
 
+**December 1, 2026 correction.** The `gpt-6-sol` customer used provider-default reasoning. The pinned LiteLLM client dropped the setting labelled `low` in the saved manifests and reports. See the [retail customer reasoning correction](../../retail-customer-reasoning.md).
+
 Work of `p-ferreira/agent-system-lab#268`. The rules are in `benchmark_loop_agent/tau/rules.py`, off by default: code searches a product's variants and builds the offer (`offers`), holds an item change that would lock an order before its address change (`order-lock`) or whose payment method the customer never chose (`payment`), puts address fields in the database's forms and looks the state up from the ZIP code (`address`), and refuses one early transfer (`handover-once`). The protocols and readings are in the Lab repository: `docs/experiments/2026-11-tau-retail-rules-pilot.md`, `2026-11-tau-retail-offers-in-code.md` and `2026-11-tau-retail-rules-unseen-tasks.md`.
 
 | Run of `gpt-6-luna`, four trials | Conversations passed | Tasks passed in all four trials | Agent cost per conversation |

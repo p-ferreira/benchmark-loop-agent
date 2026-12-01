@@ -18,7 +18,6 @@ from .usage import CUSTOMER, JUDGES, ModelRefusal, UsageCollector, collecting
 # Upstream scores a conversation that ended because someone stopped it, or because it reached its
 # step limit (reward 0: a fail). Every other end is a premature termination by error: unscored.
 SCORED_TERMINATIONS = ("agent_stop", "user_stop", "max_steps")
-CUSTOMER_REASONING = {"reasoning_effort": "low"}  # upstream's setting for the benchmark's customer
 MAX_REASON_LENGTH = 500
 
 
