@@ -1176,6 +1176,54 @@ class RetailRulesTests(Base):
         self.assertIsNone(tau_rules.payment_not_chosen(self.payment_items(two), [call("cancel_pending_order", order_id="#W1")]))
         self.assertIsNone(tau_rules.payment_not_chosen(self.payment_items(two), [call("return_delivered_order_items", order_id="#W1")]))
 
+    def receipt_items(self, result, new=("A2", "B2"), name="modify_pending_order_items"):
+        call = {"id": "c1", "name": name, "arguments": {"order_id": "#W1", "item_ids": ["A1", "B1"], "new_item_ids": list(new), "payment_method_id": "p"}}
+        return [{"role": "user", "text": "change both"}, {"role": "assistant", "text": "", "calls": [call]},
+                {"role": "tool", "id": "c1", "text": result if isinstance(result, str) else json.dumps(result)}]
+
+    def test_the_repeated_print_of_a_change_of_several_items_is_noted_and_nothing_else_is(self):
+        last = {"options": {"color": "red"}, "price": 5.0}
+        printed = {"order_id": "#W1", "status": "pending (item modified)",
+                   "items": [{"item_id": "A2", **last}, {"item_id": "B2", **last}, {"item_id": "C1", "options": {"size": "M"}, "price": 9.0}]}
+        items = self.receipt_items(printed)
+        shown = tau_rules.with_receipts(items)
+        self.assertTrue(shown[2]["text"].startswith(items[2]["text"]))  # the result itself is untouched
+        self.assertIn("repeats the last replacement's options and price", shown[2]["text"])
+        self.assertEqual(shown[:2], items[:2])
+        for result, new, name in (
+                ("Error: Non-pending order cannot be modified", ("A2", "B2"), "modify_pending_order_items"),          # a refused change
+                ({**printed, "status": "pending"}, ("A2", "B2"), "modify_pending_order_items"),                     # not marked as changed
+                ({**printed, "order_id": "#W9"}, ("A2", "B2"), "modify_pending_order_items"),                       # another order
+                ({**printed, "items": printed["items"][1:]}, ("A2", "B2"), "modify_pending_order_items"),           # a submitted id is missing
+                ({**printed, "items": [{"item_id": "A2", "options": {"color": "blue"}, "price": 4.0}, *printed["items"][1:]]},
+                 ("A2", "B2"), "modify_pending_order_items"),                                                       # printed correctly
+                (printed, ("A2",), "modify_pending_order_items"),                                                   # one item only
+                ({**printed, "items": [{"item_id": "A2"}, {"item_id": "B2"}]}, ("A2", "B2"), "modify_pending_order_items"),  # lines without their fields
+                ({**printed, "status": "pending (item modified) and held"}, ("A2", "B2"), "modify_pending_order_items"),     # another status
+                (printed, ("A2", "B2"), "exchange_delivered_order_items")):                                         # another tool
+            with self.subTest(result=str(result)[:40], new=new, name=name):
+                items = self.receipt_items(result, new, name)
+                self.assertEqual(tau_rules.with_receipts(items), items)
+
+    def test_a_write_with_arguments_of_another_shape_is_no_receipt_and_no_error(self):
+        for arguments in ({"order_id": "#W1", "new_item_ids": 7}, {"order_id": "#W1", "new_item_ids": [1, 2]}, {"order_id": "#W1"},
+                          {"order_id": 5, "new_item_ids": ["A2", "B2"]}, "not an object", None):
+            call = {"id": "c1", "name": "modify_pending_order_items", "arguments": arguments}
+            items = [{"role": "assistant", "text": "", "calls": [call]}, {"role": "tool", "id": "c1", "text": "Error: 'int' object is not iterable"}]
+            self.assertEqual(tau_rules.with_receipts(items), items)
+            self.assertFalse(tau_rules.receipt(call, json.dumps({"order_id": "#W1", "status": "pending (item modified)", "items": []})))
+
+    def test_the_note_reaches_the_model_only_with_the_rule_on(self):
+        last = {"options": {"color": "red"}, "price": 5.0}
+        items = self.receipt_items({"order_id": "#W1", "status": "pending (item modified)", "items": [{"item_id": "A2", **last}, {"item_id": "B2", **last}]})
+        for chosen, noted in ((("receipt",), True), (("handover-once",), False), (("offers", "receipt"), True)):
+            seen = []
+            def ask(shown, tools):
+                seen.append(shown)
+                return "Both items are changed.", []
+            tau_rules.turn(chosen, items, [], ask, tau_rules.RuleState(), False)
+            self.assertEqual("repeats the last replacement" in seen[0][2]["text"], noted)
+
     def test_address_fields_are_put_in_the_forms_of_the_database_and_nothing_else_is_touched(self):
         fixed = tau_rules.fix_address(call("modify_user_address", user_id="u", address1="1 Road", address2="", city="New York",
                                            state="New York", country="United States", zip="10001"))
@@ -1320,7 +1368,8 @@ class RetailRulesTests(Base):
         self.run_ruled(plain, rules=())
         self.directory = self.directory.parent / "ruled"
         ruled = ScriptedAgent(TASK)
-        quiet = tuple(rule for rule in tau_rules.RULES if rule != "offers")  # the scripted agent changes items without a search
+        # the scripted agent changes items without a search, and its change of two items draws the receipt note
+        quiet = tuple(rule for rule in tau_rules.RULES if rule not in ("offers", "receipt"))
         records = self.run_ruled(ruled, rules=quiet)
         self.assertEqual(records[0]["outcome"], "pass")
         self.assertEqual([(r["input"], r["tools"]) for r in ruled.requests], [(r["input"], r["tools"]) for r in plain.requests])

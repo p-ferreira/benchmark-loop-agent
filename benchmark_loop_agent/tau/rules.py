@@ -18,13 +18,16 @@ they can be run on recorded conversations.
                   asks the customer for the state or country is held with the state looked up from the ZIP code.
 ``handover-once`` the first transfer made before the customer asked for a person is refused, once in a conversation:
                   the model must say what it cannot do and ask whether there is anything else.
+``receipt``       the store's tool prints every item changed by one ``modify_pending_order_items`` call with the options
+                  and price of the last one. When a result shows the submitted item ids and that repeated print, the
+                  model is shown the result with a note that says so, so that it does not take it for corrupted data.
 """
 
 import json
 import re
 from typing import Any
 
-RULES = ("offers", "order-lock", "payment", "address", "handover-once")
+RULES = ("offers", "order-lock", "payment", "address", "handover-once", "receipt")
 HEADER = "Check by the system. This is not a message from the customer, and the customer does not see it."
 Items = list[dict[str, Any]]
 Calls = list[dict[str, Any]]
@@ -425,6 +428,48 @@ def first_early_transfer(items: Items, calls: Calls, asked_for_a_person: bool) -
     return not any(call["name"] == HANDOVER_TOOL for item in items if item["role"] == "assistant" for call in item["calls"])
 
 
+# --- receipt ----------------------------------------------------------------------------------
+
+RECEIPT_NOTE = (
+    HEADER + " The order lists the replacement item IDs submitted in this call. The response repeats the last "
+    "replacement's options and price across the changed lines. Use the catalogue for variant details. Continue with "
+    "any outstanding request.")
+
+
+def receipt(call: dict[str, Any], text: str) -> bool:
+    """A successful change of several items whose result carries the submitted ids and the repeated print.
+
+    Anything else is no receipt, and never an error: a refused write, arguments of another shape, a line without its fields."""
+    arguments = call.get("arguments")
+    if call.get("name") != PENDING_CHANGE or not isinstance(arguments, dict):
+        return False
+    new, order_id = arguments.get("new_item_ids"), arguments.get("order_id")
+    if not isinstance(new, list) or not all(isinstance(item, str) and item for item in new) or len(set(new)) < 2:
+        return False
+    order = _json(text)
+    if not isinstance(order, dict) or not isinstance(order_id, str) or not order_id or order.get("order_id") != order_id:
+        return False
+    if order.get("status") != "pending (item modified)" or not isinstance(order.get("items"), list):
+        return False
+    lines = [line for line in order["items"] if isinstance(line, dict)]
+    ids = [line.get("item_id") for line in lines]
+    if any(ids.count(item) < new.count(item) for item in set(new)):
+        return False
+    changed = [line for line in lines if line.get("item_id") in new]
+    if not all(isinstance(line.get("options"), dict) and line["options"] and isinstance(line.get("price"), (int, float))
+               and not isinstance(line.get("price"), bool) for line in changed):
+        return False
+    last = next(line for line in changed if line.get("item_id") == new[-1])
+    return all(line["options"] == last["options"] and line["price"] == last["price"] for line in changed)
+
+
+def with_receipts(items: Items) -> Items:
+    """``items`` as the model is sent them: the note after each result ``receipt`` recognises. Nothing else is changed."""
+    calls = {call["id"]: call for item in items if item["role"] == "assistant" for call in item["calls"] if call["name"] == PENDING_CHANGE}
+    return [{**item, "text": item["text"] + "\n\n" + RECEIPT_NOTE}
+            if item["role"] == "tool" and item["id"] in calls and receipt(calls[item["id"]], item["text"]) else item for item in items]
+
+
 # --- one turn of the agent under the rules ------------------------------------------------------
 
 MAX_ROUNDS = 8  # searches and holds in one turn before the turn is given up as unscored
@@ -501,7 +546,8 @@ def turn(rules: tuple[str, ...], base: Items, tools: list[dict[str, Any]], ask: 
     items = with_local(base, state)
 
     def shown() -> Items:
-        return shown_items(items) if offers else items
+        sent = shown_items(items) if offers else items
+        return with_receipts(sent) if "receipt" in rules else sent
 
     text, calls = ask(shown(), tools)
     for _ in range(MAX_ROUNDS):
