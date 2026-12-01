@@ -1,0 +1,9 @@
+conversations: {'pass': 455, 'fail': 129}
+
+identity: would step in on 32 failed and 5 passed conversations
+  fail: task 5 (11), task 9 (7), task 67 (11), task 69 (3)
+  pass: task 9 (1), task 57 (3), task 69 (1)
+
+cards: would step in on 11 failed and 2 passed conversations
+  fail: task 98 (3), task 99 (8)
+  pass: task 51 (1), task 72 (1)

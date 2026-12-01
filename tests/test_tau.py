@@ -1081,6 +1081,24 @@ class RetailRulesTests(Base):
         self.assertEqual(everything["cheapest_match"], "2")
         self.assertEqual(everything["searched_for"], "any item in stock")
 
+    def test_nearest_first_orders_by_options_changed_then_price_and_signs_the_difference(self):
+        plain = self.search(current_item_id="1", required_options={"color": "black"})
+        found = json.loads(tau_rules.search(self.ITEMS, {"product_id": "p1", "current_item_id": "1", "required_options": {"color": "black"}}, True))
+        rows = found[tau_rules.NEAREST_ROWS]
+        self.assertNotIn(tau_rules.ROWS, found)
+        self.assertEqual(sorted(row["item_id"] for row in rows), sorted(row["item_id"] for row in plain[tau_rules.ROWS]))
+        changes = [(len(row["differs_from_current_item_in"]), row["price"]) for row in rows]
+        self.assertEqual(changes, sorted(changes))
+        self.assertEqual({row["item_id"]: row["price_minus_what_the_customer_paid"] for row in rows}, {"2": -0.75, "5": 4.0})
+        self.assertTrue(all("price_difference_against_current_item" not in row for row in rows))
+        self.assertEqual(found["note_on_differences"], tau_rules.SIGNED_NOTE)
+        # without a current item nothing can be nearer: the result is the plain one
+        self.assertEqual(json.loads(tau_rules.search(self.ITEMS, {"product_id": "p1"}, True)), self.search())
+        # a change to an item the reordered search returned is not held as unsearched
+        searched = [*self.ITEMS, {"role": "assistant", "text": "", "calls": [{"id": "s", "name": tau_rules.SEARCH_TOOL, "arguments": {}}]},
+                    {"role": "tool", "id": "s", "text": json.dumps(found)}]
+        self.assertEqual(tau_rules.offered_item_ids(searched), {"2", "5"})
+
     def test_price_differences_are_against_what_the_customer_paid_in_cents(self):
         found = self.search(current_item_id="1", required_options={"color": "black"})
         self.assertEqual(found["current_item"]["price_paid"], 8.0)  # the order's price, not the catalogue's 1.0
@@ -1375,7 +1393,8 @@ class RetailRulesTests(Base):
         self.assertEqual([(r["input"], r["tools"]) for r in ruled.requests], [(r["input"], r["tools"]) for r in plain.requests])
         self.assertEqual(self.records()[0]["agent_rules"], {"holds": [], "address_corrections": 0, "searches": []})
         self.assertEqual(batch.read_manifest(self.directory)["parameters"]["rules"], sorted(quiet))
-        self.assertIn("rules in code: address, handover-once, order-lock, payment",
+        self.assertIn("rules in code: address, cards, handover-once, identity, nearest-first, order-lock, payment; replies held and asked again: "
+                      "handover-once 0, unsearched 0, same-item 0, order-lock 0, payment 0, state 0, cards 0, identity 0",
                       build_report(self.directory, Path(__file__).resolve().parent.parent / "data" / "rates.json"))
 
     def test_in_a_run_with_offers_the_search_tool_is_offered_and_an_unsearched_change_is_held_twice(self):
@@ -1423,6 +1442,198 @@ class RetailRulesTests(Base):
         for arguments in (base + ["address,nope"], base + ["address,address"], base + ["offers", "--finish-check"], base + ["offers", "--handover-rule"]):
             with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
                 main(arguments)
+
+
+    # --- cards: the payment methods as facts, and a write to a method the customer did not name
+
+    CARDS = {"paypal_1": {"source": "paypal", "id": "paypal_1"},
+             "credit_card_1": {"source": "credit_card", "id": "credit_card_1", "brand": "visa", "last_four": "6791"},
+             "credit_card_2": {"source": "credit_card", "id": "credit_card_2", "brand": "mastercard", "last_four": "8484"}}
+
+    def card_items(self, *customer, orders=("#W1",)):
+        items = [*read("get_user_details", {"payment_methods": self.CARDS, "orders": list(orders)}, "u1", user_id="u")]
+        return items + [{"role": "user", "text": text} for text in customer]
+
+    def exchange(self, method, order="#W1", id="x1"):
+        return call("exchange_delivered_order_items", id, order_id=order, item_ids=["1"], new_item_ids=["2"], payment_method_id=method)
+
+    def test_the_customers_record_and_an_order_paid_once_are_shown_with_the_methods_in_words(self):
+        order = {"order_id": "#W1", "payment_history": [{"transaction_type": "payment", "amount": 5.0, "payment_method_id": "credit_card_2"}]}
+        refunded = {"order_id": "#W2", "payment_history": [{"transaction_type": "payment", "amount": 5.0, "payment_method_id": "credit_card_2"},
+                                                         {"transaction_type": "payment", "amount": 1.0, "payment_method_id": "credit_card_1"}]}
+        items = self.card_items() + read("get_order_details", order, "o1", order_id="#W1") + read("get_order_details", refunded, "o2", order_id="#W2")
+        shown = tau_rules.with_card_facts(items)
+        self.assertIn("credit_card_1: credit card, Visa, ending 6791; credit_card_2: credit card, Mastercard, ending 8484", shown[1]["text"])
+        self.assertIn("paypal_1: PayPal account", shown[1]["text"])
+        self.assertIn("This order was paid with credit_card_2: credit card, Mastercard, ending 8484.", shown[3]["text"])
+        self.assertEqual(shown[5], items[5])  # two payments: nothing is said about which was the original
+        self.assertEqual(items[1]["text"], json.dumps({"payment_methods": self.CARDS, "orders": ["#W1"]}))  # the raw result is untouched
+        early = read("get_order_details", order, "o1", order_id="#W1")
+        self.assertEqual(tau_rules.with_card_facts(early), early)  # the methods are not known yet: nothing is said
+        self.assertEqual(tau_rules.with_card_facts(read("get_user_details", "Error: User not found", "u1")), read("get_user_details", "Error: User not found", "u1"))
+
+    def test_a_write_to_another_method_than_the_one_the_customer_named_is_held(self):
+        items = self.card_items("Please refund it to my Visa ending in 6791.")
+        note = tau_rules.card_mismatch(items, [self.exchange("credit_card_2")])
+        self.assertIn("credit_card_2: credit card, Mastercard, ending 8484", note)
+        self.assertIn("names credit_card_1: credit card, Visa, ending 6791", note)
+        self.assertIsNone(tau_rules.card_mismatch(items, [self.exchange("credit_card_1")]))
+        self.assertIsNone(tau_rules.card_mismatch(self.card_items("Use the Mastercard, please."), [self.exchange("credit_card_2")]))
+        self.assertIsNotNone(tau_rules.card_mismatch(self.card_items("Put it on PayPal."), [self.exchange("credit_card_2")]))
+        self.assertIsNone(tau_rules.card_mismatch(items, [call("cancel_pending_order", order_id="#W1", reason="no longer needed")]))
+        one = [*read("get_user_details", {"payment_methods": {"paypal_1": {"source": "paypal"}}}, "u1"), {"role": "user", "text": "Use my Visa."}]
+        self.assertIsNone(tau_rules.card_mismatch(one, [self.exchange("paypal_1")]))  # one method on file: nothing to mix up
+        self.assertIsNone(tau_rules.card_mismatch([{"role": "user", "text": "Use my Visa."}], [self.exchange("credit_card_2")]))  # record never read
+
+    def test_a_card_named_in_a_negation_or_as_the_other_one_is_not_resolved_by_code(self):
+        for words in ("Use my other card, not the Visa ending in 6791.", "I'd prefer the Visa instead of the original Mastercard.",
+                      "Send it to the other card, please.", "Go ahead with the exchange."):
+            with self.subTest(words=words):
+                self.assertIsNone(tau_rules.card_mismatch(self.card_items(words), [self.exchange("credit_card_2")]))
+                self.assertIsNone(tau_rules.card_mismatch(self.card_items(words), [self.exchange("credit_card_1")]))
+
+    def test_a_brand_with_the_other_cards_digits_is_a_conflict_and_the_model_is_told_to_ask(self):
+        items = self.card_items("Refund it to the Visa ending in 8484.")
+        for method in ("credit_card_1", "credit_card_2"):
+            note = tau_rules.card_mismatch(items, [self.exchange(method)])
+            self.assertIn("match two different payment methods", note)
+            self.assertIn("Visa ending in 8484", note)
+
+    def test_the_customers_choice_is_read_for_this_write_and_not_from_the_whole_conversation(self):
+        first = self.card_items("Refund the bike exchange to the Visa ending in 6791.")
+        done = first + [{"role": "assistant", "text": "", "calls": [self.exchange("credit_card_1")]}, {"role": "tool", "id": "x1", "text": "{}"}]
+        second = done + [{"role": "user", "text": "And put the camera refund on the Mastercard ending in 8484."}]
+        self.assertIsNone(tau_rules.card_mismatch(second, [self.exchange("credit_card_2", "#W2", "x2")]))
+        self.assertIsNotNone(tau_rules.card_mismatch(second, [self.exchange("credit_card_1", "#W2", "x2")]))
+        silent = done + [{"role": "user", "text": "Yes, exchange the camera too."}]  # nothing new said: the one method named so far still counts
+        self.assertIsNotNone(tau_rules.card_mismatch(silent, [self.exchange("credit_card_2", "#W2", "x2")]))
+        two = self.card_items("Use the Visa ending in 6791 for the order, and refund the boots to PayPal.")
+        self.assertIsNone(tau_rules.card_mismatch(two, [self.exchange("credit_card_1")]))  # one message, a method for each action:
+        self.assertIsNone(tau_rules.card_mismatch(two, [self.exchange("paypal_1")]))       # code does not say which goes with which
+        self.assertIn("Visa, ending 6791 or paypal_1", tau_rules.card_mismatch(two, [self.exchange("credit_card_2")]))  # but it is neither
+        agreed = self.card_items("I'd use the Visa ending in 6791 for any difference.")
+        agreed += [{"role": "assistant", "text": "That card cannot be used here. Shall I refund to PayPal instead?", "calls": []}, {"role": "user", "text": "Yes."}]
+        self.assertIsNotNone(tau_rules.card_mismatch(agreed[:3], [self.exchange("paypal_1")]))
+        self.assertIsNone(tau_rules.card_mismatch(agreed, [self.exchange("paypal_1")]))  # the summary the customer answered names it
+        self.assertIsNotNone(tau_rules.card_mismatch(agreed, [self.exchange("credit_card_2")]))
+        both = self.card_items("Use my Visa ending in 6791 for the difference, and return the boots too.")
+        both += [{"role": "assistant", "text": "The difference goes to your Visa ending in 6791. The boots are refunded to PayPal.", "calls": []},
+                 {"role": "user", "text": "Yes to both."}, {"role": "assistant", "text": "", "calls": [self.exchange("credit_card_1")]},
+                 {"role": "tool", "id": "x1", "text": "{}"}]
+        self.assertIsNone(tau_rules.card_mismatch(both, [self.exchange("paypal_1", "#W2", "x2")]))  # the second write of one confirmed summary
+        kinds = self.card_items("Use my credit card for the difference and refund the boots to PayPal.")
+        self.assertIsNone(tau_rules.card_mismatch(kinds, [self.exchange("credit_card_2")]))  # “credit card” fits either card on file
+        mixed = self.card_items("Use the Visa ending in 6791.", "Actually the Mastercard ending in 8484.")
+        mixed += [{"role": "assistant", "text": "", "calls": [self.exchange("credit_card_2")]}, {"role": "tool", "id": "x1", "text": "{}"},
+                  {"role": "user", "text": "Yes, the camera too."}]
+        self.assertIsNone(tau_rules.card_mismatch(mixed, [self.exchange("credit_card_1", "#W2", "x2")]))  # two methods named earlier: code does not choose
+
+    def test_the_original_card_named_by_another_cards_brand_is_a_conflict(self):
+        order = {"order_id": "#W1", "payment_history": [{"transaction_type": "payment", "amount": 5.0, "payment_method_id": "credit_card_2"}]}
+        items = self.card_items() + read("get_order_details", order, "o1", order_id="#W1") + [{"role": "user", "text": "Refund it to the original Visa ending in 6791."}]
+        note = tau_rules.card_mismatch(items, [self.exchange("credit_card_2")])
+        self.assertIn("match two different payment methods", note)
+        self.assertIn("This order was paid with credit_card_2: credit card, Mastercard, ending 8484", note)
+        self.assertIsNone(tau_rules.card_mismatch(items, [self.exchange("credit_card_1")]))  # the card the words name by brand and digits
+
+    # --- identity: the name-and-ZIP lookup a username allows
+
+    ASKED = {"role": "assistant", "text": "To verify you, I need your email, or your first and last name with your ZIP code.", "calls": []}
+
+    def test_a_username_given_as_the_customers_own_with_a_zip_code_owes_the_lookup(self):
+        items = [self.ASKED, {"role": "user", "text": "I don't remember the email. My username is mei_kovacs_8020, and my ZIP code is 28236."}]
+        note = tau_rules.lookup_owed(items, [])
+        self.assertIn("first name Mei, last name Kovacs and ZIP code 28236", note)
+        self.assertIn("go on only if it returns mei_kovacs_8020", note)
+        found = items + read("find_user_id_by_name_zip", "mei_kovacs_8020", "f1", first_name="Mei", last_name="Kovacs", zip="28236")
+        self.assertIsNone(tau_rules.lookup_owed(found, []))
+        by_email = items + read("find_user_id_by_email", "mei_kovacs_8020", "f1", email="mei@example.com")
+        self.assertIsNone(tau_rules.lookup_owed(by_email, []))
+
+    def test_only_a_stalled_request_for_a_name_is_held(self):
+        items = [self.ASKED, {"role": "user", "text": "I don't remember the email. My username is mei_kovacs_8020, and my ZIP code is 28236."}]
+        # a reply that makes a call is left alone: the lookup itself, one with a name the customer gave, by email, a transfer
+        for made in (call("find_user_id_by_name_zip", first_name="Mei", last_name="Kovacs", zip="28236"),
+                     call("find_user_id_by_name_zip", first_name="May", last_name="Kovac", zip="28236"),
+                     call("find_user_id_by_email", email="mei@example.com"), call("transfer_to_human_agents", summary="s")):
+            self.assertIsNone(tau_rules.lookup_owed(items, [made]))
+        self.assertIsNone(tau_rules.lookup_owed(items, [], True))  # the customer asked for a person
+        self.assertIsNone(tau_rules.lookup_owed(items[1:], []))  # the agent has not asked for a name yet
+        state = tau_rules.RuleState()
+        self.assertIsNone(tau_rules._text_hold(("identity",), items, "Please give me your last name.", [], state, True))
+        self.assertEqual(tau_rules._text_hold(("identity",), items, "Please give me your last name.", [], state, False)[0], "identity")
+
+    def test_nothing_is_owed_without_a_zip_code_or_for_a_username_that_is_not_given_as_their_own(self):
+        for text in ("My username is mei_kovacs_8020.", "The gift was for mei_kovacs_8020, ZIP 28236.",
+                     "My email is mei_kovacs_8020@example.com, ZIP 28236.", "I'm Mei Kovacs, ZIP 28236."):
+            self.assertIsNone(tau_rules.lookup_owed([self.ASKED, {"role": "user", "text": text}], []))
+
+    def test_the_lookup_is_owed_again_only_for_a_zip_code_not_yet_tried(self):
+        items = [self.ASKED, {"role": "user", "text": "My username is noah_ito_3850 and the ZIP is 98178."},
+                 *read("find_user_id_by_name_zip", "Error: User not found", "f1", first_name="Noah", last_name="Ito", zip="98178")]
+        self.assertIsNone(tau_rules.lookup_owed(items, []))  # tried: the customer has to correct the ZIP code
+        corrected = items + [{"role": "user", "text": "Sorry, wrong ZIP. It's 98186."}]
+        self.assertIn("ZIP code 98186", tau_rules.lookup_owed(corrected, []))
+        self.assertIsNone(tau_rules.lookup_owed(corrected, [call("find_user_id_by_name_zip", "f2", first_name="Noah", last_name="Ito", zip="98186")]))
+
+    def test_three_zip_codes_draw_three_lookups_and_nothing_after_the_account_is_found(self):
+        # the sequence of the customer who corrects the ZIP code twice: each new code is held once, the found account ends it
+        state = tau_rules.RuleState()
+        base = [self.ASKED, {"role": "user", "text": "My username is noah_ito_3850 and the ZIP is 98178."}]
+        for number, (code, result) in enumerate((("98178", "Error: User not found"), ("98186", "Error: User not found"), ("98187", "noah_ito_3850"))):
+            lookup = call("find_user_id_by_name_zip", f"f{number}", first_name="Noah", last_name="Ito", zip=code)
+            replies = iter([("Could you give me your last name?", []), ("", [lookup])])
+            text, calls = tau_rules.turn(("identity",), base, [], lambda items, tools: next(replies), state, False)
+            self.assertEqual((calls, state.holds), ([lookup], ["identity"] * (number + 1)))
+            base = base + [{"role": "assistant", "text": "", "calls": [lookup]}, {"role": "tool", "id": lookup["id"], "text": result}]
+            if result.startswith("Error"):
+                # between codes the agent's message that the lookup failed is not held: that code was tried
+                failed = iter([("I could not find the account. Could you check the ZIP code, or give me your name?", [])])
+                tau_rules.turn(("identity",), base, [], lambda items, tools: next(failed), state, False)
+                base = base + [{"role": "assistant", "text": "I could not find the account.", "calls": []},
+                               {"role": "user", "text": f"Sorry, try {('98186', '98187')[number]}."}]
+        after = iter([("What can I help you with, and may I have your name for the record?", [])])
+        tau_rules.turn(("identity",), base, [], lambda items, tools: next(after), state, False)
+        self.assertEqual(state.holds, ["identity"] * 3)
+
+    # --- the new rules in a turn
+
+    def test_in_a_turn_the_model_is_sent_the_card_facts_and_a_mismatched_write_is_asked_again(self):
+        base = self.card_items("Exchange it and refund my Visa ending in 6791.")
+        sent = []
+
+        def ask(items, tools):
+            sent.append(items)
+            return ("", [self.exchange("credit_card_2")]) if len(sent) == 1 else ("", [self.exchange("credit_card_1")])
+
+        state = tau_rules.RuleState()
+        text, calls = tau_rules.turn(("cards",), base, [], ask, state, False)
+        self.assertEqual(calls[0]["arguments"]["payment_method_id"], "credit_card_1")
+        self.assertEqual(state.holds, ["cards"])
+        self.assertIn("Payment methods on this record", sent[0][1]["text"])
+        self.assertIn("names credit_card_1", sent[1][-1]["text"])
+
+    def test_in_a_turn_a_request_for_the_name_is_held_until_the_lookup_is_made_and_then_let_through(self):
+        base = [self.ASKED, {"role": "user", "text": "My username is mei_kovacs_8020 and my ZIP code is 28236."}]
+        replies = iter([("Please give me your first and last name.", []),
+                        ("", [call("find_user_id_by_name_zip", first_name="Mei", last_name="Kovacs", zip="28236")])])
+        state = tau_rules.RuleState()
+        text, calls = tau_rules.turn(("identity",), base, [], lambda items, tools: next(replies), state, False)
+        self.assertEqual(calls[0]["name"], "find_user_id_by_name_zip")
+        self.assertEqual(state.holds, ["identity"])
+
+    def test_without_the_new_rules_nothing_of_them_is_sent_or_held(self):
+        base = self.card_items("My username is mei_kovacs_8020, ZIP 28236. Refund my Visa ending in 6791.", orders=("#W1", "#W2"))
+        sent = []
+
+        def ask(items, tools):
+            sent.append(items)
+            return "", [self.exchange("credit_card_2")]
+
+        state = tau_rules.RuleState()
+        tau_rules.turn(("receipt",), base, [], ask, state, False)
+        self.assertEqual((len(sent), state.holds), (1, []))
+        self.assertEqual(sent[0], base)
 
 
 class UnseenTasksTests(Base):

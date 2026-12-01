@@ -1,0 +1,201 @@
+{
+  "runs": {
+    "test-candidate-seed300": {
+      "arm": "candidate",
+      "seed": 300,
+      "scored": 128,
+      "passed": 115,
+      "tasks_passed_all_four": 25,
+      "holds": {
+        "unsearched": 5,
+        "handover-once": 21,
+        "identity": 6,
+        "order-lock": 14,
+        "state": 5
+      },
+      "searches": 129,
+      "earlier_unscored_attempts": 0,
+      "cost_estimate_agent_and_judges_usd": 0.393517,
+      "cost_estimate_agent_usd": 0.233429,
+      "paid_calls_missing_usage": {},
+      "run_id": "4f5277786da446d09fefee1079edf5fb",
+      "sessions": [
+        {
+          "number": 1,
+          "concurrency": 4,
+          "started_at": "2026-12-01T19:33:39+00:00",
+          "ended_at": "2026-12-01T19:54:31+00:00",
+          "wall_seconds": 1252.736
+        }
+      ]
+    },
+    "test-reference-seed300": {
+      "arm": "reference",
+      "seed": 300,
+      "scored": 128,
+      "passed": 106,
+      "tasks_passed_all_four": 23,
+      "holds": {
+        "handover-once": 20,
+        "unsearched": 5,
+        "order-lock": 12,
+        "state": 2
+      },
+      "searches": 124,
+      "earlier_unscored_attempts": 0,
+      "cost_estimate_agent_and_judges_usd": 0.380988,
+      "cost_estimate_agent_usd": 0.227807,
+      "paid_calls_missing_usage": {},
+      "run_id": "cf6b98d762554744b9a58ce425504288",
+      "sessions": [
+        {
+          "number": 1,
+          "concurrency": 4,
+          "started_at": "2026-12-01T19:54:35+00:00",
+          "ended_at": "2026-12-01T20:17:51+00:00",
+          "wall_seconds": 1396.618
+        }
+      ]
+    },
+    "test-reference-seed301": {
+      "arm": "reference",
+      "seed": 301,
+      "scored": 128,
+      "passed": 101,
+      "tasks_passed_all_four": 21,
+      "holds": {
+        "handover-once": 14,
+        "order-lock": 12,
+        "state": 5,
+        "unsearched": 4
+      },
+      "searches": 122,
+      "earlier_unscored_attempts": 0,
+      "cost_estimate_agent_and_judges_usd": 0.371409,
+      "cost_estimate_agent_usd": 0.214234,
+      "paid_calls_missing_usage": {
+        "agent": 1
+      },
+      "run_id": "c584cbb201a5479e8f263de82f4bbdb7",
+      "sessions": [
+        {
+          "number": 1,
+          "concurrency": 4,
+          "started_at": "2026-12-01T20:17:55+00:00",
+          "ended_at": "2026-12-01T21:01:17+00:00",
+          "wall_seconds": 2601.865
+        }
+      ]
+    },
+    "test-candidate-seed301": {
+      "arm": "candidate",
+      "seed": 301,
+      "scored": 128,
+      "passed": 115,
+      "tasks_passed_all_four": 25,
+      "holds": {
+        "handover-once": 17,
+        "identity": 8,
+        "order-lock": 10,
+        "unsearched": 4
+      },
+      "searches": 127,
+      "earlier_unscored_attempts": 0,
+      "cost_estimate_agent_and_judges_usd": 0.387846,
+      "cost_estimate_agent_usd": 0.228386,
+      "paid_calls_missing_usage": {},
+      "run_id": "90c83c89f34e470682ac6635f94dbc98",
+      "sessions": [
+        {
+          "number": 1,
+          "concurrency": 4,
+          "started_at": "2026-12-01T21:01:21+00:00",
+          "ended_at": "2026-12-01T21:38:29+00:00",
+          "wall_seconds": 2227.915
+        }
+      ]
+    },
+    "test-candidate-seed302": {
+      "arm": "candidate",
+      "seed": 302,
+      "scored": 128,
+      "passed": 118,
+      "tasks_passed_all_four": 24,
+      "holds": {
+        "handover-once": 16,
+        "identity": 12,
+        "order-lock": 11,
+        "state": 4,
+        "unsearched": 4
+      },
+      "searches": 133,
+      "earlier_unscored_attempts": 0,
+      "cost_estimate_agent_and_judges_usd": 0.393217,
+      "cost_estimate_agent_usd": 0.233321,
+      "paid_calls_missing_usage": {},
+      "run_id": "d87c03ba0ef54c25aca3328de7520470",
+      "sessions": [
+        {
+          "number": 1,
+          "concurrency": 4,
+          "started_at": "2026-12-01T21:38:33+00:00",
+          "ended_at": "2026-12-01T22:02:59+00:00",
+          "wall_seconds": 1465.764
+        }
+      ]
+    },
+    "test-reference-seed302": {
+      "arm": "reference",
+      "seed": 302,
+      "scored": 128,
+      "passed": 109,
+      "tasks_passed_all_four": 23,
+      "holds": {
+        "unsearched": 6,
+        "handover-once": 21,
+        "order-lock": 11,
+        "state": 4
+      },
+      "searches": 132,
+      "earlier_unscored_attempts": 0,
+      "cost_estimate_agent_and_judges_usd": 0.385629,
+      "cost_estimate_agent_usd": 0.227233,
+      "paid_calls_missing_usage": {},
+      "run_id": "3aae9bf8c22e4e339e11f3971de6ad4f",
+      "sessions": [
+        {
+          "number": 1,
+          "concurrency": 4,
+          "started_at": "2026-12-01T22:03:03+00:00",
+          "ended_at": "2026-12-01T22:26:27+00:00",
+          "wall_seconds": 1404.05
+        }
+      ]
+    }
+  },
+  "pairs": [
+    {
+      "seed": 300,
+      "delta": 9,
+      "delta_all_four": 2
+    },
+    {
+      "seed": 301,
+      "delta": 14,
+      "delta_all_four": 4
+    },
+    {
+      "seed": 302,
+      "delta": 9,
+      "delta_all_four": 1
+    }
+  ],
+  "delta_total": 32,
+  "two_pair_sums": [
+    23,
+    18,
+    23
+  ],
+  "delta_all_four_total": 7,
+  "verdict": "material"
+}
