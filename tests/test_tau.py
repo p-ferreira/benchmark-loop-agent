@@ -1081,6 +1081,24 @@ class RetailRulesTests(Base):
         self.assertEqual(everything["cheapest_match"], "2")
         self.assertEqual(everything["searched_for"], "any item in stock")
 
+    def test_nearest_first_orders_by_options_changed_then_price_and_signs_the_difference(self):
+        plain = self.search(current_item_id="1", required_options={"color": "black"})
+        found = json.loads(tau_rules.search(self.ITEMS, {"product_id": "p1", "current_item_id": "1", "required_options": {"color": "black"}}, True))
+        rows = found[tau_rules.NEAREST_ROWS]
+        self.assertNotIn(tau_rules.ROWS, found)
+        self.assertEqual(sorted(row["item_id"] for row in rows), sorted(row["item_id"] for row in plain[tau_rules.ROWS]))
+        changes = [(len(row["differs_from_current_item_in"]), row["price"]) for row in rows]
+        self.assertEqual(changes, sorted(changes))
+        self.assertEqual({row["item_id"]: row["price_minus_what_the_customer_paid"] for row in rows}, {"2": -0.75, "5": 4.0})
+        self.assertTrue(all("price_difference_against_current_item" not in row for row in rows))
+        self.assertEqual(found["note_on_differences"], tau_rules.SIGNED_NOTE)
+        # without a current item nothing can be nearer: the result is the plain one
+        self.assertEqual(json.loads(tau_rules.search(self.ITEMS, {"product_id": "p1"}, True)), self.search())
+        # a change to an item the reordered search returned is not held as unsearched
+        searched = [*self.ITEMS, {"role": "assistant", "text": "", "calls": [{"id": "s", "name": tau_rules.SEARCH_TOOL, "arguments": {}}]},
+                    {"role": "tool", "id": "s", "text": json.dumps(found)}]
+        self.assertEqual(tau_rules.offered_item_ids(searched), {"2", "5"})
+
     def test_price_differences_are_against_what_the_customer_paid_in_cents(self):
         found = self.search(current_item_id="1", required_options={"color": "black"})
         self.assertEqual(found["current_item"]["price_paid"], 8.0)  # the order's price, not the catalogue's 1.0
@@ -1375,7 +1393,7 @@ class RetailRulesTests(Base):
         self.assertEqual([(r["input"], r["tools"]) for r in ruled.requests], [(r["input"], r["tools"]) for r in plain.requests])
         self.assertEqual(self.records()[0]["agent_rules"], {"holds": [], "address_corrections": 0, "searches": []})
         self.assertEqual(batch.read_manifest(self.directory)["parameters"]["rules"], sorted(quiet))
-        self.assertIn("rules in code: address, cards, handover-once, identity, order-lock, payment; replies held and asked again: "
+        self.assertIn("rules in code: address, cards, handover-once, identity, nearest-first, order-lock, payment; replies held and asked again: "
                       "handover-once 0, unsearched 0, same-item 0, order-lock 0, payment 0, state 0, cards 0, identity 0",
                       build_report(self.directory, Path(__file__).resolve().parent.parent / "data" / "rates.json"))
 
@@ -1520,33 +1538,63 @@ class RetailRulesTests(Base):
 
     # --- identity: the name-and-ZIP lookup a username allows
 
+    ASKED = {"role": "assistant", "text": "To verify you, I need your email, or your first and last name with your ZIP code.", "calls": []}
+
     def test_a_username_given_as_the_customers_own_with_a_zip_code_owes_the_lookup(self):
-        items = [{"role": "user", "text": "I don't remember the email. My username is mei_kovacs_8020, and my ZIP code is 28236."}]
+        items = [self.ASKED, {"role": "user", "text": "I don't remember the email. My username is mei_kovacs_8020, and my ZIP code is 28236."}]
         note = tau_rules.lookup_owed(items, [])
         self.assertIn("first name Mei, last name Kovacs and ZIP code 28236", note)
         self.assertIn("go on only if it returns mei_kovacs_8020", note)
-        right = call("find_user_id_by_name_zip", first_name="Mei", last_name="Kovacs", zip="28236")
-        self.assertIsNone(tau_rules.lookup_owed(items, [right]))
-        self.assertIsNotNone(tau_rules.lookup_owed(items, [call("find_user_id_by_name_zip", first_name="Mei", last_name="", zip="28236")]))
-        self.assertIsNone(tau_rules.lookup_owed(items, [call("find_user_id_by_email", email="mei@example.com")]))
         found = items + read("find_user_id_by_name_zip", "mei_kovacs_8020", "f1", first_name="Mei", last_name="Kovacs", zip="28236")
         self.assertIsNone(tau_rules.lookup_owed(found, []))
         by_email = items + read("find_user_id_by_email", "mei_kovacs_8020", "f1", email="mei@example.com")
         self.assertIsNone(tau_rules.lookup_owed(by_email, []))
 
+    def test_only_a_stalled_request_for_a_name_is_held(self):
+        items = [self.ASKED, {"role": "user", "text": "I don't remember the email. My username is mei_kovacs_8020, and my ZIP code is 28236."}]
+        # a reply that makes a call is left alone: the lookup itself, one with a name the customer gave, by email, a transfer
+        for made in (call("find_user_id_by_name_zip", first_name="Mei", last_name="Kovacs", zip="28236"),
+                     call("find_user_id_by_name_zip", first_name="May", last_name="Kovac", zip="28236"),
+                     call("find_user_id_by_email", email="mei@example.com"), call("transfer_to_human_agents", summary="s")):
+            self.assertIsNone(tau_rules.lookup_owed(items, [made]))
+        self.assertIsNone(tau_rules.lookup_owed(items, [], True))  # the customer asked for a person
+        self.assertIsNone(tau_rules.lookup_owed(items[1:], []))  # the agent has not asked for a name yet
+        state = tau_rules.RuleState()
+        self.assertIsNone(tau_rules._text_hold(("identity",), items, "Please give me your last name.", [], state, True))
+        self.assertEqual(tau_rules._text_hold(("identity",), items, "Please give me your last name.", [], state, False)[0], "identity")
+
     def test_nothing_is_owed_without_a_zip_code_or_for_a_username_that_is_not_given_as_their_own(self):
-        self.assertIsNone(tau_rules.lookup_owed([{"role": "user", "text": "My username is mei_kovacs_8020."}], []))
-        self.assertIsNone(tau_rules.lookup_owed([{"role": "user", "text": "The gift was for mei_kovacs_8020, ZIP 28236."}], []))
-        self.assertIsNone(tau_rules.lookup_owed([{"role": "user", "text": "My email is mei_kovacs_8020@example.com, ZIP 28236."}], []))
-        self.assertIsNone(tau_rules.lookup_owed([{"role": "user", "text": "I'm Mei Kovacs, ZIP 28236."}], []))
+        for text in ("My username is mei_kovacs_8020.", "The gift was for mei_kovacs_8020, ZIP 28236.",
+                     "My email is mei_kovacs_8020@example.com, ZIP 28236.", "I'm Mei Kovacs, ZIP 28236."):
+            self.assertIsNone(tau_rules.lookup_owed([self.ASKED, {"role": "user", "text": text}], []))
 
     def test_the_lookup_is_owed_again_only_for_a_zip_code_not_yet_tried(self):
-        items = [{"role": "user", "text": "My username is noah_ito_3850 and the ZIP is 98178."},
+        items = [self.ASKED, {"role": "user", "text": "My username is noah_ito_3850 and the ZIP is 98178."},
                  *read("find_user_id_by_name_zip", "Error: User not found", "f1", first_name="Noah", last_name="Ito", zip="98178")]
         self.assertIsNone(tau_rules.lookup_owed(items, []))  # tried: the customer has to correct the ZIP code
         corrected = items + [{"role": "user", "text": "Sorry, wrong ZIP. It's 98186."}]
         self.assertIn("ZIP code 98186", tau_rules.lookup_owed(corrected, []))
         self.assertIsNone(tau_rules.lookup_owed(corrected, [call("find_user_id_by_name_zip", "f2", first_name="Noah", last_name="Ito", zip="98186")]))
+
+    def test_three_zip_codes_draw_three_lookups_and_nothing_after_the_account_is_found(self):
+        # the sequence of the customer who corrects the ZIP code twice: each new code is held once, the found account ends it
+        state = tau_rules.RuleState()
+        base = [self.ASKED, {"role": "user", "text": "My username is noah_ito_3850 and the ZIP is 98178."}]
+        for number, (code, result) in enumerate((("98178", "Error: User not found"), ("98186", "Error: User not found"), ("98187", "noah_ito_3850"))):
+            lookup = call("find_user_id_by_name_zip", f"f{number}", first_name="Noah", last_name="Ito", zip=code)
+            replies = iter([("Could you give me your last name?", []), ("", [lookup])])
+            text, calls = tau_rules.turn(("identity",), base, [], lambda items, tools: next(replies), state, False)
+            self.assertEqual((calls, state.holds), ([lookup], ["identity"] * (number + 1)))
+            base = base + [{"role": "assistant", "text": "", "calls": [lookup]}, {"role": "tool", "id": lookup["id"], "text": result}]
+            if result.startswith("Error"):
+                # between codes the agent's message that the lookup failed is not held: that code was tried
+                failed = iter([("I could not find the account. Could you check the ZIP code, or give me your name?", [])])
+                tau_rules.turn(("identity",), base, [], lambda items, tools: next(failed), state, False)
+                base = base + [{"role": "assistant", "text": "I could not find the account.", "calls": []},
+                               {"role": "user", "text": f"Sorry, try {('98186', '98187')[number]}."}]
+        after = iter([("What can I help you with, and may I have your name for the record?", [])])
+        tau_rules.turn(("identity",), base, [], lambda items, tools: next(after), state, False)
+        self.assertEqual(state.holds, ["identity"] * 3)
 
     # --- the new rules in a turn
 
@@ -1566,7 +1614,7 @@ class RetailRulesTests(Base):
         self.assertIn("names credit_card_1", sent[1][-1]["text"])
 
     def test_in_a_turn_a_request_for_the_name_is_held_until_the_lookup_is_made_and_then_let_through(self):
-        base = [{"role": "user", "text": "My username is mei_kovacs_8020 and my ZIP code is 28236."}]
+        base = [self.ASKED, {"role": "user", "text": "My username is mei_kovacs_8020 and my ZIP code is 28236."}]
         replies = iter([("Please give me your first and last name.", []),
                         ("", [call("find_user_id_by_name_zip", first_name="Mei", last_name="Kovacs", zip="28236")])])
         state = tau_rules.RuleState()

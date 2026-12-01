@@ -26,15 +26,19 @@ they can be run on recorded conversations.
                   it. A write that carries a payment method is held when what the customer said for that write names one
                   method on file and the call carries another, or names a brand with another card's digits.
 ``identity``      before an account is found: when the customer gave a username of the form ``first_last_digits`` as
-                  their own with a ZIP code and the reply is not the name-and-ZIP lookup with those two names and the ZIP
-                  code last given, the reply is held, once for each ZIP code the customer gives. The lookup still decides.
+                  their own with a ZIP code, the agent has already asked for a name and the reply is again a message to
+                  the customer, the reply is held and the name-and-ZIP lookup with the username's two names asked for,
+                  once for each ZIP code the customer gives. A reply that makes a call, and every reply after the
+                  customer asked for a person, is left alone. The lookup still decides.
+``nearest-first``  with ``offers``: the search lists the matching items by how few options change from the customer's
+                  item, then price, and gives each price difference as a signed number in place of words.
 """
 
 import json
 import re
 from typing import Any
 
-RULES = ("offers", "order-lock", "payment", "address", "handover-once", "receipt", "cards", "identity")
+RULES = ("offers", "order-lock", "payment", "address", "handover-once", "receipt", "cards", "identity", "nearest-first")
 HEADER = "Check by the system. This is not a message from the customer, and the customer does not see it."
 Items = list[dict[str, Any]]
 Calls = list[dict[str, Any]]
@@ -170,7 +174,29 @@ def _difference(new: float, old: float | None) -> str | None:
     return f"{abs(cents) / 100:.2f} ({'the customer pays this much more' if cents > 0 else 'refunded to the customer'})"
 
 
-def search(items: Items, arguments: dict[str, Any]) -> str:
+ROWS = "items_in_stock_that_match_cheapest_first"
+NEAREST_ROWS = "items_in_stock_that_match_fewest_changes_from_the_current_item_first"
+SIGNED_NOTE = "price_minus_what_the_customer_paid: negative is refunded to the customer, positive is paid by the customer"
+
+
+def nearest_first(result: dict[str, Any]) -> dict[str, Any]:
+    """The search's result as ``nearest-first`` words and orders it: the same items and prices."""
+    rows = result.get(ROWS)
+    paid = (result.get("current_item") or {}).get("price_paid")
+    if not isinstance(rows, list):
+        return result
+    if isinstance(paid, (int, float)):
+        for row in rows:
+            row.pop("price_difference_against_current_item", None)
+            row["price_minus_what_the_customer_paid"] = round(row["price"] - paid, 2)
+        result["note_on_differences"] = SIGNED_NOTE
+    if all("differs_from_current_item_in" in row for row in rows):
+        rows.sort(key=lambda row: (len(row["differs_from_current_item_in"]), row["price"]))
+        result[NEAREST_ROWS] = result.pop(ROWS)  # last in the result, as in the ablation that chose this form
+    return result
+
+
+def search(items: Items, arguments: dict[str, Any], nearest_rule: bool = False) -> str:
     """The result of ``find_replacement_items``: computed from the product result already in the conversation."""
     product_id = str(arguments.get("product_id") or "")
     product = products_read(items).get(product_id)
@@ -239,7 +265,7 @@ def search(items: Items, arguments: dict[str, Any]) -> str:
     if owned:
         result["other_items_of_this_product_the_customer_bought"] = owned
     result["reminders"] = SEARCH_REMINDERS
-    return json.dumps(result)
+    return json.dumps(nearest_first(result) if nearest_rule else result)
 
 
 def offered_item_ids(items: Items) -> set[str]:
@@ -247,7 +273,7 @@ def offered_item_ids(items: Items) -> set[str]:
     offered: set[str] = set()
     for _, text in results_of(items, SEARCH_TOOL):
         result = _json(text)
-        for row in (result.get("items_in_stock_that_match_cheapest_first") or []) if isinstance(result, dict) else []:
+        for row in (result.get(ROWS) or result.get(NEAREST_ROWS) or []) if isinstance(result, dict) else []:
             offered.add(str(row.get("item_id")))
     return offered
 
@@ -687,9 +713,18 @@ def last_zip_given(items: Items) -> str | None:
     return codes[-1] if codes else None
 
 
-def lookup_owed(items: Items, calls: Calls) -> str | None:
-    """The note, when the customer's username and ZIP code allow a name-and-ZIP lookup that this reply does not make."""
-    if account_found(items):
+ASKS_A_NAME = re.compile(r"\bname\b", re.IGNORECASE)
+
+
+def lookup_owed(items: Items, calls: Calls, asked_for_a_person: bool = False) -> str | None:
+    """The note, when the customer's username and ZIP code allow a name-and-ZIP lookup and the request for a name has stalled.
+
+    Only a message to the customer is held, and only after the agent has already asked for a name: a reply that makes a
+    call (a lookup by email or with a name the customer gave, a transfer) is left alone, and so is every reply once the
+    customer has asked for a person."""
+    if account_found(items) or calls or asked_for_a_person:
+        return None
+    if not any(item["role"] == "assistant" and ASKS_A_NAME.search(item["text"]) for item in items):
         return None
     given, code = username_given(items), last_zip_given(items)
     if given is None or code is None:
@@ -698,8 +733,6 @@ def lookup_owed(items: Items, calls: Calls) -> str | None:
     def is_the_lookup(arguments: Any) -> bool:
         return (isinstance(arguments, dict) and str(arguments.get("last_name", "")).strip().lower() == last.lower()
                 and str(arguments.get("first_name", "")).strip().lower() == first.lower() and str(arguments.get("zip", "")).strip() == code)
-    if any(call["name"] == LOOKUP_BY_EMAIL or (call["name"] == LOOKUP_BY_NAME and is_the_lookup(call.get("arguments"))) for call in calls):
-        return None
     if any(is_the_lookup(call.get("arguments")) for call, _ in results_of(items, LOOKUP_BY_NAME)):
         return None  # already tried with this ZIP code: the customer has to correct it or give the email
     return IDENTITY_NOTE.format(username=username, first=first, last=last, zip=code)
@@ -767,14 +800,15 @@ def _hold(rules: tuple[str, ...], items: Items, calls: Calls, state: RuleState, 
     return None
 
 
-def _text_hold(rules: tuple[str, ...], items: Items, text: str, calls: Calls, state: RuleState) -> tuple[str, str] | None:
+def _text_hold(rules: tuple[str, ...], items: Items, text: str, calls: Calls, state: RuleState,
+               asked_for_a_person: bool = False) -> tuple[str, str] | None:
     """A hold that reads the reply's words: the question about the state or country, a few times in a conversation."""
     if "address" in rules and state.holds.count("state") < STATE_HOLDS:
         note = asks_state_or_country(items, text, calls)
         if note:
             return "state", note
     if "identity" in rules and state.holds.count("identity") < IDENTITY_HOLDS:
-        note = lookup_owed(items, calls)
+        note = lookup_owed(items, calls, asked_for_a_person)
         if note:
             return "identity", note
     return None
@@ -799,14 +833,14 @@ def turn(rules: tuple[str, ...], base: Items, tools: list[dict[str, Any]], ask: 
         if local:  # the agent's own tool: run here, kept with the conversation, never sent on
             entry: Items = [{"role": "assistant", "text": text, "calls": local}]
             for call in local:
-                result = search(items, call["arguments"])
+                result = search(items, call["arguments"], "nearest-first" in rules)
                 state.searches.append({"arguments": call["arguments"], "result": _json(result)})
                 entry.append({"role": "tool", "id": call["id"], "text": result})
             state.local.append((len(base), entry))
             items = items + entry
             text, calls = ask(shown(), tools)
             continue
-        held = _hold(rules, items, calls, state, asked_for_a_person) or _text_hold(rules, items, text, calls, state)
+        held = _hold(rules, items, calls, state, asked_for_a_person) or _text_hold(rules, items, text, calls, state, asked_for_a_person)
         if held is None:
             break
         state.holds.append(held[0])

@@ -111,9 +111,12 @@ def main():
         points = [p for p in points if p["task"] in ("98", "99")] + other
     points = points[:limit] if limit else points
     print(len(points), "moments,", len(arms), "arms", flush=True)
+    done = {(r["run"], r["task"], r["trial"], r["index"], r["arm"]) for r in map(json.loads, open(out))} if os.path.exists(out) else set()
     with open(out, "a") as records:
         for point in points:
             for arm, (chosen, holds) in arms.items():
+                if (point["run"], point["task"], point["trial"], point["index"], arm) in done:  # a screen cut short goes on where it stopped
+                    continue
                 usage = tau_agent.AgentUsage()
                 agent = agent_class(tools, policy, provider="openai", model="gpt-6-luna", api_key=os.environ["OPENAI_API_KEY"],
                                     send=send_request, usage=usage, rules=())
