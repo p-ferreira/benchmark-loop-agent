@@ -28,15 +28,13 @@ they can be run on recorded conversations.
 ``identity``      before an account is found: when the customer gave a username of the form ``first_last_digits`` as
                   their own with a ZIP code and the reply is not the name-and-ZIP lookup with those two names and the ZIP
                   code last given, the reply is held, once for each ZIP code the customer gives. The lookup still decides.
-``which-order``   a return, exchange or item change is held once when the customer named no order number and the
-                  account lists orders the agent has not read: read them, and ask which when more than one fits.
 """
 
 import json
 import re
 from typing import Any
 
-RULES = ("offers", "order-lock", "payment", "address", "handover-once", "receipt", "cards", "identity", "which-order")
+RULES = ("offers", "order-lock", "payment", "address", "handover-once", "receipt", "cards", "identity")
 HEADER = "Check by the system. This is not a message from the customer, and the customer does not see it."
 Items = list[dict[str, Any]]
 Calls = list[dict[str, Any]]
@@ -573,6 +571,8 @@ def named_methods(text: str, methods: dict[str, dict[str, Any]]) -> tuple[set[st
         by_kind |= {key for key, method in methods.items() if method.get("source") == "paypal"}
     if re.search(r"\bgift card\b", lowered):
         by_kind |= {key for key, method in methods.items() if method.get("source") == "gift_card"}
+    if re.search(r"\bcredit card\b", lowered) and not (by_brand or by_digits):
+        by_kind |= {key for key, method in methods.items() if method.get("source") == "credit_card"}
     if not (by_brand or by_digits or by_kind) or NEGATES_A_CARD.search(text):
         return set(), False
     if by_brand and by_digits and not (by_brand & by_digits):
@@ -582,12 +582,16 @@ def named_methods(text: str, methods: dict[str, dict[str, Any]]) -> tuple[set[st
 
 
 def _customer_choice(items: Items, methods: dict[str, dict[str, Any]]) -> tuple[str, set[str], bool] | None:
-    """What the customer said about payment for the write now being made: their words, the methods named, a conflict.
+    """What was said about payment for the write now being made: the words, the methods named, a conflict.
 
-    Their messages since the last write that carried a payment method are read first, the latest that names a method
-    winning; with none there, earlier messages count only when all of them name the same single method."""
+    Read first: the customer's messages since the last write that carried a payment method, and the agent's message
+    just before the customer's last one, which is the summary the customer answered. Every method named there counts,
+    since one message can name a method for each of two actions (“the Visa for the order, PayPal for the return”):
+    code does not decide which goes with which. With none named there, the customer's earlier messages count only
+    when all of them name the same single method."""
     last_write = max((index for index, item in enumerate(items) if item["role"] == "assistant"
                       and any(call["name"] in CARD_WRITES for call in item["calls"])), default=-1)
+
     def naming(texts: list[str]) -> list[tuple[str, set[str], bool]]:
         found = []
         for text in texts:
@@ -596,17 +600,32 @@ def _customer_choice(items: Items, methods: dict[str, dict[str, Any]]) -> tuple[
                 if named:
                     found.append((sentence.strip(), named, conflict))
         return found
+
+    users = [index for index, item in enumerate(items) if item["role"] == "user"]
+    summary = next((item["text"] for item in reversed(items[:users[-1]]) if item["role"] == "assistant" and item["text"]), "") if users else ""
+    agreed: set[str] = set().union(*(found for _, found, conflict in naming([summary]) if not conflict))
     recent = naming([item["text"] for item in items[last_write + 1:] if item["role"] == "user"])
     if recent:
-        return recent[-1]
+        conflicts = [entry for entry in recent if entry[2]]
+        if conflicts:
+            return conflicts[-1]
+        return " … ".join(dict.fromkeys(said for said, _, _ in recent)), set().union(*(found for _, found, _ in recent)) | agreed, False
     earlier = naming([item["text"] for item in items[:last_write + 1] if item["role"] == "user"])
     if earlier and all(named == earlier[0][1] and not conflict for _, named, conflict in earlier) and len(earlier[0][1]) == 1:
-        return earlier[-1]
+        return earlier[-1][0], earlier[-1][1] | agreed, False
+    return None
+
+
+def _original_method(items: Items, order_id: Any) -> str | None:
+    """The method that paid the order of a write, from the last read of that order."""
+    for call, text in reversed(results_of(items, ORDER_TOOL)):
+        if isinstance(call.get("arguments"), dict) and call["arguments"].get("order_id") == order_id:
+            return paid_with(_json(text))
     return None
 
 
 def card_mismatch(items: Items, calls: Calls) -> str | None:
-    """The note, when a write carries a payment method other than the one the customer named for it."""
+    """The note, when a write carries a payment method that is none of those the customer named for it."""
     write = next((call for call in calls if call["name"] in CARD_WRITES and isinstance(call.get("arguments"), dict)
                   and isinstance(call["arguments"].get("payment_method_id"), str)), None)
     methods = payment_methods(items)
@@ -619,11 +638,16 @@ def card_mismatch(items: Items, calls: Calls) -> str | None:
     used = write["arguments"]["payment_method_id"]
     if conflict:
         return CARD_CONFLICT_NOTE.format(held=_held(write), said=said, methods=_methods_line(methods))
-    if len(named) != 1 or used in named:
+    if not named or used in named:
         return None
-    wanted = next(iter(named))
+    original = _original_method(items, write["arguments"].get("order_id"))
+    if re.search(r"\boriginal\b", said, re.IGNORECASE) and original in methods and original not in named:
+        # “the original Visa” where the order was paid with another card: the customer's words fit two methods
+        return CARD_CONFLICT_NOTE.format(held=_held(write), said=said, methods=_methods_line(methods)
+                                         + ". This order was paid with " + describe_method(original, methods[original]))
     return CARD_NOTE.format(held=_held(write), used=describe_method(used, methods[used]) if used in methods else used,
-                            said=said, named=describe_method(wanted, methods[wanted]), methods=_methods_line(methods))
+                            said=said, named=" or ".join(describe_method(key, methods[key]) for key in sorted(named)),
+                            methods=_methods_line(methods))
 
 
 # --- identity ---------------------------------------------------------------------------------
@@ -681,40 +705,6 @@ def lookup_owed(items: Items, calls: Calls) -> str | None:
     return IDENTITY_NOTE.format(username=username, first=first, last=last, zip=code)
 
 
-# --- which-order ------------------------------------------------------------------------------
-
-ORDER_WRITES = {"exchange_delivered_order_items", "return_delivered_order_items", "modify_pending_order_items"}
-ORDER_NUMBER = re.compile(r"#?W\d{7}\b")
-WHICH_ORDER_NOTE = (
-    HEADER + " You were about to make this call: {held}\n"
-    "The customer has not named an order number, and the account lists orders you have not read: {unread}. Before "
-    "this one-time change, read them. If more than one order fits what the customer described, say what distinguishes "
-    "them and ask which one they mean; then list the action and make the call after their yes. If only this order "
-    "fits, make the call again.")
-
-
-def unread_orders(items: Items) -> list[str]:
-    """The orders the customer's record lists that no ``get_order_details`` call has read."""
-    listed: list[str] = []
-    for _, text in reversed(results_of(items, USER_TOOL)):
-        user = _json(text)
-        orders = user.get("orders") if isinstance(user, dict) else None
-        if isinstance(orders, list):
-            listed = [order for order in orders if isinstance(order, str)]
-            break
-    read = {call["arguments"].get("order_id") for call, _ in results_of(items, ORDER_TOOL) if isinstance(call.get("arguments"), dict)}
-    return [order for order in listed if order not in read]
-
-
-def order_not_settled(items: Items, calls: Calls) -> str | None:
-    """The note, when an item-level write is made while the customer named no order and orders remain unread."""
-    write = next((call for call in calls if call["name"] in ORDER_WRITES), None)
-    if write is None or any(item["role"] == "user" and ORDER_NUMBER.search(item["text"]) for item in items):
-        return None
-    unread = unread_orders(items)
-    return WHICH_ORDER_NOTE.format(held=_held(write), unread=", ".join(unread)) if unread else None
-
-
 # --- one turn of the agent under the rules ------------------------------------------------------
 
 MAX_ROUNDS = 8  # searches and holds in one turn before the turn is given up as unscored
@@ -770,10 +760,6 @@ def _hold(rules: tuple[str, ...], items: Items, calls: Calls, state: RuleState, 
         note = payment_not_chosen(items, calls)
         if note:
             return "payment", note
-    if "which-order" in rules and "which-order" not in state.holds:
-        note = order_not_settled(items, calls)
-        if note:
-            return "which-order", note
     if "cards" in rules and state.holds.count("cards") < CARD_HOLDS:
         note = card_mismatch(items, calls)
         if note:
