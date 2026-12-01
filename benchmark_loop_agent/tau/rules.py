@@ -21,13 +21,22 @@ they can be run on recorded conversations.
 ``receipt``       the store's tool prints every item changed by one ``modify_pending_order_items`` call with the options
                   and price of the last one. When a result shows the submitted item ids and that repeated print, the
                   model is shown the result with a note that says so, so that it does not take it for corrupted data.
+``cards``         the customer's record and each order's record are shown with one line per payment method (identifier,
+                  kind, brand, last four digits) and, where the order's history shows one payment, the method that paid
+                  it. A write that carries a payment method is held when what the customer said for that write names one
+                  method on file and the call carries another, or names a brand with another card's digits.
+``identity``      before an account is found: when the customer gave a username of the form ``first_last_digits`` as
+                  their own with a ZIP code and the reply is not the name-and-ZIP lookup with those two names and the ZIP
+                  code last given, the reply is held, once for each ZIP code the customer gives. The lookup still decides.
+``which-order``   a return, exchange or item change is held once when the customer named no order number and the
+                  account lists orders the agent has not read: read them, and ask which when more than one fits.
 """
 
 import json
 import re
 from typing import Any
 
-RULES = ("offers", "order-lock", "payment", "address", "handover-once", "receipt")
+RULES = ("offers", "order-lock", "payment", "address", "handover-once", "receipt", "cards", "identity", "which-order")
 HEADER = "Check by the system. This is not a message from the customer, and the customer does not see it."
 Items = list[dict[str, Any]]
 Calls = list[dict[str, Any]]
@@ -470,6 +479,242 @@ def with_receipts(items: Items) -> Items:
             if item["role"] == "tool" and item["id"] in calls and receipt(calls[item["id"]], item["text"]) else item for item in items]
 
 
+# --- cards ------------------------------------------------------------------------------------
+
+CARD_WRITES = {"exchange_delivered_order_items", "return_delivered_order_items", "modify_pending_order_items",
+               "modify_pending_order_payment"}
+BRANDS = {"visa": "Visa", "mastercard": "Mastercard", "amex": "American Express", "american express": "American Express"}
+CARD_HOLDS = 2  # a held call can come back unchanged once; after that the model's call stands
+NEGATES_A_CARD = re.compile(r"\b(not|instead of|rather than|other|another|different)\b", re.IGNORECASE)
+CARD_NOTE = (
+    HEADER + " You were about to make this call: {held}\n"
+    "It uses {used}. For this request the customer said: “{said}”, which names {named}. The payment methods on "
+    "file are: {methods}. Do not make the call as it is. If the customer's method is allowed for this action, list the "
+    "action again with that method and make the call after the customer's yes; if you are not sure which method the "
+    "customer means, ask.")
+CARD_CONFLICT_NOTE = (
+    HEADER + " You were about to make this call: {held}\n"
+    "For this request the customer said: “{said}”. Those details match two different payment methods on file: "
+    "{methods}. Do not make the call yet: tell the customer the methods as they are recorded, ask which one they want "
+    "for this action, then list the corrected action and make the call after a new yes.")
+
+
+def payment_methods(items: Items) -> dict[str, dict[str, Any]]:
+    """The payment methods of the customer's record, by identifier, from the last ``get_user_details`` result that holds them."""
+    for _, text in reversed(results_of(items, USER_TOOL)):
+        user = _json(text)
+        methods = user.get("payment_methods") if isinstance(user, dict) else None
+        if isinstance(methods, dict):
+            return {key: value for key, value in methods.items() if isinstance(key, str) and isinstance(value, dict)}
+    return {}
+
+
+def describe_method(key: str, method: dict[str, Any]) -> str:
+    """One payment method in words: “credit_card_1: credit card, Visa, ending 6791”."""
+    source = method.get("source")
+    kind = {"credit_card": "credit card", "paypal": "PayPal account", "gift_card": "gift card"}.get(source, str(source or "payment method"))
+    parts = [kind]
+    brand, last = method.get("brand"), method.get("last_four")
+    if isinstance(brand, str) and brand:
+        parts.append(BRANDS.get(brand.lower(), brand))
+    if isinstance(last, str) and last:
+        parts.append(f"ending {last}")
+    return f"{key}: " + ", ".join(parts)
+
+
+def _methods_line(methods: dict[str, dict[str, Any]]) -> str:
+    return "; ".join(describe_method(key, method) for key, method in methods.items())
+
+
+def paid_with(order: Any) -> str | None:
+    """The method that paid an order, when its payment history shows exactly one payment; otherwise nothing is said."""
+    history = order.get("payment_history") if isinstance(order, dict) else None
+    if not isinstance(history, list):
+        return None
+    payments = [entry.get("payment_method_id") for entry in history
+                if isinstance(entry, dict) and entry.get("transaction_type") == "payment"]
+    return payments[0] if len(payments) == 1 and isinstance(payments[0], str) else None
+
+
+def with_card_facts(items: Items) -> Items:
+    """``items`` as the model is sent them: the payment methods in words after the customer's record and each order's record.
+
+    The raw results are untouched in ``items`` itself; only what the model is sent carries the lines."""
+    users = {call["id"] for item in items if item["role"] == "assistant" for call in item["calls"] if call["name"] == USER_TOOL}
+    orders = {call["id"] for item in items if item["role"] == "assistant" for call in item["calls"] if call["name"] == ORDER_TOOL}
+    known: dict[str, dict[str, Any]] = {}
+    shown: Items = []
+    for item in items:
+        if item["role"] == "tool" and item["id"] in users:
+            user = _json(item["text"])
+            methods = user.get("payment_methods") if isinstance(user, dict) else None
+            if isinstance(methods, dict) and methods:
+                known = {key: value for key, value in methods.items() if isinstance(key, str) and isinstance(value, dict)}
+                item = {**item, "text": item["text"] + "\n\n" + HEADER + " Payment methods on this record: " + _methods_line(known) + "."}
+        elif item["role"] == "tool" and item["id"] in orders:
+            paid = paid_with(_json(item["text"]))
+            if paid in known:
+                item = {**item, "text": item["text"] + "\n\n" + HEADER + " This order was paid with " + describe_method(paid, known[paid]) + "."}
+        shown.append(item)
+    return shown
+
+
+def named_methods(text: str, methods: dict[str, dict[str, Any]]) -> tuple[set[str], bool]:
+    """The methods a customer's words name by kind, brand or last four digits, and whether brand and digits disagree.
+
+    A message that names a card in a negation or as “the other” one names nothing here: code does not resolve those."""
+    lowered = text.lower()
+    by_brand = {key for key, method in methods.items()
+                if isinstance(method.get("brand"), str) and re.search(r"\b" + re.escape(method["brand"].lower()) + r"\b", lowered)}
+    by_digits = {key for key, method in methods.items()
+                 if isinstance(method.get("last_four"), str) and re.search(r"(?<!\d)" + re.escape(method["last_four"]) + r"(?!\d)", lowered)}
+    by_kind = set()
+    if re.search(r"\bpaypal\b", lowered):
+        by_kind |= {key for key, method in methods.items() if method.get("source") == "paypal"}
+    if re.search(r"\bgift card\b", lowered):
+        by_kind |= {key for key, method in methods.items() if method.get("source") == "gift_card"}
+    if not (by_brand or by_digits or by_kind) or NEGATES_A_CARD.search(text):
+        return set(), False
+    if by_brand and by_digits and not (by_brand & by_digits):
+        return by_brand | by_digits, True
+    cards = (by_brand & by_digits) or by_brand or by_digits
+    return cards | by_kind, False
+
+
+def _customer_choice(items: Items, methods: dict[str, dict[str, Any]]) -> tuple[str, set[str], bool] | None:
+    """What the customer said about payment for the write now being made: their words, the methods named, a conflict.
+
+    Their messages since the last write that carried a payment method are read first, the latest that names a method
+    winning; with none there, earlier messages count only when all of them name the same single method."""
+    last_write = max((index for index, item in enumerate(items) if item["role"] == "assistant"
+                      and any(call["name"] in CARD_WRITES for call in item["calls"])), default=-1)
+    def naming(texts: list[str]) -> list[tuple[str, set[str], bool]]:
+        found = []
+        for text in texts:
+            for sentence in re.split(r"(?<=[.?!])\s+|\n+", text):
+                named, conflict = named_methods(sentence, methods)
+                if named:
+                    found.append((sentence.strip(), named, conflict))
+        return found
+    recent = naming([item["text"] for item in items[last_write + 1:] if item["role"] == "user"])
+    if recent:
+        return recent[-1]
+    earlier = naming([item["text"] for item in items[:last_write + 1] if item["role"] == "user"])
+    if earlier and all(named == earlier[0][1] and not conflict for _, named, conflict in earlier) and len(earlier[0][1]) == 1:
+        return earlier[-1]
+    return None
+
+
+def card_mismatch(items: Items, calls: Calls) -> str | None:
+    """The note, when a write carries a payment method other than the one the customer named for it."""
+    write = next((call for call in calls if call["name"] in CARD_WRITES and isinstance(call.get("arguments"), dict)
+                  and isinstance(call["arguments"].get("payment_method_id"), str)), None)
+    methods = payment_methods(items)
+    if write is None or len(methods) < 2:
+        return None
+    choice = _customer_choice(items, methods)
+    if choice is None:
+        return None
+    said, named, conflict = choice
+    used = write["arguments"]["payment_method_id"]
+    if conflict:
+        return CARD_CONFLICT_NOTE.format(held=_held(write), said=said, methods=_methods_line(methods))
+    if len(named) != 1 or used in named:
+        return None
+    wanted = next(iter(named))
+    return CARD_NOTE.format(held=_held(write), used=describe_method(used, methods[used]) if used in methods else used,
+                            said=said, named=describe_method(wanted, methods[wanted]), methods=_methods_line(methods))
+
+
+# --- identity ---------------------------------------------------------------------------------
+
+LOOKUP_BY_NAME = "find_user_id_by_name_zip"
+LOOKUP_BY_EMAIL = "find_user_id_by_email"
+USERNAME = re.compile(r"(?<![\w.@])([a-z]+)_([a-z]+)_(\d{3,})(?![\w@])")
+OWN_USERNAME = re.compile(r"\b(my|account|the)\b[^.?!\n]{0,30}\busername\b|\busername\s+is\b", re.IGNORECASE)
+IDENTITY_HOLDS = 4  # one for each ZIP code the customer gives, within this many in a conversation
+IDENTITY_NOTE = (
+    HEADER + " The customer gave the username {username} as their own, with the ZIP code {zip}, and no account has "
+    "been found yet. In this store's records a username is made of the first name, the last name and digits. Try the "
+    "name-and-ZIP lookup with first name {first}, last name {last} and ZIP code {zip}. The lookup decides: go on only "
+    "if it returns {username}. If it finds no user, tell the customer so and ask them to check the ZIP code on the "
+    "account or to give the email address.")
+
+
+def account_found(items: Items) -> bool:
+    """Whether a lookup by email or by name and ZIP code has returned a user."""
+    return any(text.strip() and not text.startswith("Error") for tool in (LOOKUP_BY_NAME, LOOKUP_BY_EMAIL)
+               for _, text in results_of(items, tool))
+
+
+def username_given(items: Items) -> tuple[str, str, str] | None:
+    """The username the customer gave as their own, as (username, first name, last name); the last one given."""
+    found = None
+    for item in items:
+        if item["role"] == "user" and OWN_USERNAME.search(item["text"]):
+            for match in USERNAME.finditer(item["text"]):
+                found = (match.group(0), match.group(1).capitalize(), match.group(2).capitalize())
+    return found
+
+
+def last_zip_given(items: Items) -> str | None:
+    """The ZIP code the customer gave last."""
+    codes = [code for item in items if item["role"] == "user" for code in ZIP.findall(item["text"])]
+    return codes[-1] if codes else None
+
+
+def lookup_owed(items: Items, calls: Calls) -> str | None:
+    """The note, when the customer's username and ZIP code allow a name-and-ZIP lookup that this reply does not make."""
+    if account_found(items):
+        return None
+    given, code = username_given(items), last_zip_given(items)
+    if given is None or code is None:
+        return None
+    username, first, last = given
+    def is_the_lookup(arguments: Any) -> bool:
+        return (isinstance(arguments, dict) and str(arguments.get("last_name", "")).strip().lower() == last.lower()
+                and str(arguments.get("first_name", "")).strip().lower() == first.lower() and str(arguments.get("zip", "")).strip() == code)
+    if any(call["name"] == LOOKUP_BY_EMAIL or (call["name"] == LOOKUP_BY_NAME and is_the_lookup(call.get("arguments"))) for call in calls):
+        return None
+    if any(is_the_lookup(call.get("arguments")) for call, _ in results_of(items, LOOKUP_BY_NAME)):
+        return None  # already tried with this ZIP code: the customer has to correct it or give the email
+    return IDENTITY_NOTE.format(username=username, first=first, last=last, zip=code)
+
+
+# --- which-order ------------------------------------------------------------------------------
+
+ORDER_WRITES = {"exchange_delivered_order_items", "return_delivered_order_items", "modify_pending_order_items"}
+ORDER_NUMBER = re.compile(r"#?W\d{7}\b")
+WHICH_ORDER_NOTE = (
+    HEADER + " You were about to make this call: {held}\n"
+    "The customer has not named an order number, and the account lists orders you have not read: {unread}. Before "
+    "this one-time change, read them. If more than one order fits what the customer described, say what distinguishes "
+    "them and ask which one they mean; then list the action and make the call after their yes. If only this order "
+    "fits, make the call again.")
+
+
+def unread_orders(items: Items) -> list[str]:
+    """The orders the customer's record lists that no ``get_order_details`` call has read."""
+    listed: list[str] = []
+    for _, text in reversed(results_of(items, USER_TOOL)):
+        user = _json(text)
+        orders = user.get("orders") if isinstance(user, dict) else None
+        if isinstance(orders, list):
+            listed = [order for order in orders if isinstance(order, str)]
+            break
+    read = {call["arguments"].get("order_id") for call, _ in results_of(items, ORDER_TOOL) if isinstance(call.get("arguments"), dict)}
+    return [order for order in listed if order not in read]
+
+
+def order_not_settled(items: Items, calls: Calls) -> str | None:
+    """The note, when an item-level write is made while the customer named no order and orders remain unread."""
+    write = next((call for call in calls if call["name"] in ORDER_WRITES), None)
+    if write is None or any(item["role"] == "user" and ORDER_NUMBER.search(item["text"]) for item in items):
+        return None
+    unread = unread_orders(items)
+    return WHICH_ORDER_NOTE.format(held=_held(write), unread=", ".join(unread)) if unread else None
+
+
 # --- one turn of the agent under the rules ------------------------------------------------------
 
 MAX_ROUNDS = 8  # searches and holds in one turn before the turn is given up as unscored
@@ -525,6 +770,14 @@ def _hold(rules: tuple[str, ...], items: Items, calls: Calls, state: RuleState, 
         note = payment_not_chosen(items, calls)
         if note:
             return "payment", note
+    if "which-order" in rules and "which-order" not in state.holds:
+        note = order_not_settled(items, calls)
+        if note:
+            return "which-order", note
+    if "cards" in rules and state.holds.count("cards") < CARD_HOLDS:
+        note = card_mismatch(items, calls)
+        if note:
+            return "cards", note
     return None
 
 
@@ -534,6 +787,10 @@ def _text_hold(rules: tuple[str, ...], items: Items, text: str, calls: Calls, st
         note = asks_state_or_country(items, text, calls)
         if note:
             return "state", note
+    if "identity" in rules and state.holds.count("identity") < IDENTITY_HOLDS:
+        note = lookup_owed(items, calls)
+        if note:
+            return "identity", note
     return None
 
 
@@ -547,7 +804,8 @@ def turn(rules: tuple[str, ...], base: Items, tools: list[dict[str, Any]], ask: 
 
     def shown() -> Items:
         sent = shown_items(items) if offers else items
-        return with_receipts(sent) if "receipt" in rules else sent
+        sent = with_receipts(sent) if "receipt" in rules else sent
+        return with_card_facts(sent) if "cards" in rules else sent
 
     text, calls = ask(shown(), tools)
     for _ in range(MAX_ROUNDS):
