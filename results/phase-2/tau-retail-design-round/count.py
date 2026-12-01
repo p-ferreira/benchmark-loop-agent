@@ -46,13 +46,37 @@ for name in sys.argv[1:] or sorted(p.name[:-len("-design50")] for p in HERE.glob
     print(against(released, old_released))
     print("  replies held, by rule:", dict(fifty["holds"] + released["holds"]), "| searches:", fifty["searches"] + released["searches"])
 
-if all((HERE / f"test-{arm}-seed{seed}" / "records.jsonl").exists() for arm in ("candidate", "reference") for seed in (300, 301, 302)):
-    differences, reliability = [], []
-    for seed in (300, 301, 302):
-        reference, candidate = read(HERE / f"test-reference-seed{seed}"), read(HERE / f"test-candidate-seed{seed}")
-        print(line(f"test, reference, seed {seed}", reference))
-        print(line(f"test, candidate, seed {seed}", candidate), "| held:", dict(candidate["holds"]))
-        differences.append(candidate["passed"] - reference["passed"])
-        reliability.append(candidate["full"] - reference["full"])
-    print(f"d = {differences}, S = {sum(differences)}, sums of two = {[a + b for a, b in combinations(differences, 2)]}, A = {sum(reliability)}")
-    print("bars: shown at S >= 13 with every sum of two above zero and A >= 0; material at S >= 15")
+SEALED = "0 2 7 15 20 24 27 28 31 34 35 37 41 43 45 46 48 54 60 61 62 75 77 84 87 88 90 92 94 96 103 106".split()
+SLOTS = {(task, trial) for task in SEALED for trial in range(4)}
+TEST = [HERE / f"test-{arm}-seed{seed}" for seed in (300, 301, 302) for arm in ("reference", "candidate")]
+
+
+def complete(directory):
+    """Whether a run of the test holds exactly the 32 sealed tasks by four trials, each scored. Reads no count."""
+    rows, path = {}, directory / "records.jsonl"
+    for text in path.read_text().splitlines() if path.exists() else []:
+        try:
+            record = json.loads(text)
+        except ValueError:
+            continue
+        rows[(str(record["task_id"]), record["trial"])] = record["outcome"]
+    return set(rows) == SLOTS and all(outcome in ("pass", "fail") for outcome in rows.values())
+
+
+if any(directory.exists() for directory in TEST):
+    unfinished = [directory.name for directory in TEST if not complete(directory)]
+    if unfinished:  # nothing of the test is counted until all six runs are complete (protocol, section 5)
+        print("test: not complete, nothing counted:", unfinished)
+    else:
+        differences, reliability = [], []
+        for seed in (300, 301, 302):
+            reference, candidate = read(HERE / f"test-reference-seed{seed}"), read(HERE / f"test-candidate-seed{seed}")
+            print(line(f"test, reference, seed {seed}", reference))
+            print(line(f"test, candidate, seed {seed}", candidate), "| held:", dict(candidate["holds"]))
+            differences.append(candidate["passed"] - reference["passed"])
+            reliability.append(candidate["full"] - reference["full"])
+        pairs = [a + b for a, b in combinations(differences, 2)]
+        print(f"d = {differences}, S = {sum(differences)}, sums of two = {pairs}, A = {sum(reliability)}")
+        holds = all(pair > 0 for pair in pairs) and sum(reliability) >= 0
+        print("bars: with every sum of two above zero and A >= 0, shown at S >= 13 and material at S >= 15:",
+              "material" if holds and sum(differences) >= 15 else "shown" if holds and sum(differences) >= 13 else "not shown")
