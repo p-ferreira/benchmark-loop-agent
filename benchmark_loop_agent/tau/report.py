@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..dataset import DATA_DIR
-from .batch import CONVERSATIONS_FILE, MANIFEST_FILE, RECORDS_FILE, SCORED, read_jsonl, read_manifest, recovered_records
+from .batch import (CONVERSATIONS_FILE, DEFAULT_CUSTOMER_REASONING, MANIFEST_FILE, RECORDS_FILE, SCORED,
+                    legacy_customer_used_default, read_jsonl, read_manifest, recovered_records)
 
 RATES_FILE = DATA_DIR / "rates.json"
 # token kind of a record -> the key of the rates file that prices it
@@ -142,10 +143,17 @@ def build_report(directory: Path, rates_path: Path = RATES_FILE) -> str:
     out = [f"# τ-bench retail report: {parameters['provider']} `{agent_model}`", ""]
     upstream = parameters["upstream"]
     instructions = parameters.get("instructions")
+    customer_reasoning = parameters.get("customer_reasoning")
+    if customer_reasoning == {"mode": DEFAULT_CUSTOMER_REASONING}:
+        reasoning = "provider-default reasoning"
+    elif legacy_customer_used_default(parameters):
+        reasoning = "provider-default reasoning (legacy manifest label corrected, see Lab issue #302)"
+    else:
+        reasoning = "reasoning request unverified"
     out += [f"- upstream: `{upstream['repository']}` {upstream['release']} (`{upstream['commit']}`), benchmark `{upstream['benchmark']}`, "
             f"language `{upstream['language']}`, subset `{parameters['subset']['name']}` (SHA-256 `{parameters['subset']['sha256']}`)",
-            f"- agent `{agent_model}` ({parameters['provider']}); customer `{parameters['user_model']}` with reasoning "
-            f"`{parameters['customer_reasoning']['reasoning_effort']}`; judges: upstream's defaults",
+            f"- agent `{agent_model}` ({parameters['provider']}); customer `{parameters['user_model']}` with {reasoning}; "
+            "judges: upstream's defaults",
             f"- trials {trials}, seed {parameters['seed']}",
             *([f"- subscription proxy: the {' and the '.join(parameters['subscription_proxy']['roles'])} "
                f"{'were' if len(parameters['subscription_proxy']['roles']) > 1 else 'was'} served by a "

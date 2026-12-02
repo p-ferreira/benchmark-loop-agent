@@ -511,6 +511,8 @@ uv run --locked python -m benchmark_loop_agent.tau --output-dir runs/retail-haik
 uv run --locked python -m benchmark_loop_agent.tau --report runs/retail-haiku --rates rates-of-the-day.json
 ```
 
+Historical `gpt-6-sol` customer manifests and reports carried an incorrect `low` label. See the [correction to the retail results](results/retail-customer-reasoning.md).
+
 ### What the retail part needs
 
 Upstream needs **Python 3.12** and more packages than the BFCL part (litellm, pandas, fastapi, ...). They are the
@@ -554,7 +556,7 @@ uv sync --locked --no-group tau --python 3.11   # BFCL only; the retail tests ar
 | `--trials N` | conversations per task (default 1) |
 | `--concurrency N` | conversations in flight at once (default 4) |
 | `--tasks ID ...` / `--limit N` | a partial run: these tasks of `retail_50`, or its first N. Not both. Without either, the run is exactly the 50 tasks |
-| `--user-model ID` | upstream's simulated customer's model (default `gpt-6-sol`), with upstream's reasoning setting for it (`reasoning_effort: low`). An id without a route is an OpenAI model |
+| `--user-model ID` | upstream's simulated customer model (default `gpt-6-sol`), using provider-default reasoning. An id without a route is an OpenAI model |
 | `--instructions FILE` | UTF-8 text, 1 to 8,000 bytes, appended after upstream's policy text inside the policy part of the system prompt; nothing else changes |
 | `--seed S` | the seed the trial seeds are drawn from (default 300, as upstream) |
 | `--report DIR` / `--rates FILE` | write the report of a run directory instead of running; the rates file (default `data/rates.json`) |

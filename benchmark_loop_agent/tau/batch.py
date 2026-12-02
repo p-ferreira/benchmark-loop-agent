@@ -33,6 +33,7 @@ INSTRUCTION_FILE = "instructions.txt"
 BENCHMARK = "tau2-bench retail (text, English)"
 SCORED = ("pass", "fail")
 CUSTOMER_KEY_ENV = "OPENAI_API_KEY"  # the customer's default route and upstream's judges are OpenAI models
+DEFAULT_CUSTOMER_REASONING = "provider-default"
 
 
 @dataclass(frozen=True)
@@ -83,13 +84,21 @@ class RunParameters:
             "provider": self.provider,
             "agent_model": self.agent_model,
             "user_model": self.user_model,
-            "customer_reasoning": {"reasoning_effort": "low"},
+            "customer_reasoning": {"mode": DEFAULT_CUSTOMER_REASONING},
             "trials": self.trials,
             "concurrency": self.concurrency,
             "seed": self.seed,
             "trial_seeds": trial_seeds(self.seed, self.trials),
             "instructions": digest(self.instruction) if self.instruction is not None else None,
         }
+
+
+def legacy_customer_used_default(parameters: Mapping[str, Any]) -> bool:
+    """The pinned LiteLLM dropped the old effort for gpt-6-sol on both OpenAI routes."""
+    return (
+        parameters.get("customer_reasoning") == {"reasoning_effort": "low"}
+        and parameters.get("user_model") in ("gpt-6-sol", "openai/gpt-6-sol", "openai/responses/gpt-6-sol")
+    )
 
 
 def trial_seeds(seed: int, trials: int) -> list[int]:
@@ -259,7 +268,13 @@ def run_retail(directory: Path, parameters: RunParameters, environment: Mapping[
         raise ValueError(f"tasks outside {upstream.SUBSET_NAME} or repeated: {', '.join(unknown) or 'duplicates'}")
     identity = parameters.identity()
     previous = read_manifest(directory)
-    if previous is not None and previous["parameters"] != identity:
+    if previous is not None:
+        saved_identity = previous["parameters"]
+        if legacy_customer_used_default(saved_identity):
+            saved_identity = {**saved_identity, "customer_reasoning": identity["customer_reasoning"]}
+    else:
+        saved_identity = identity
+    if saved_identity != identity:
         raise ValueError(f"{directory} holds a run with different options; use a new --output-dir or repeat the "
                          "original provider, models, tasks, trials, concurrency, seed, instruction text, finish check and hand-over rule")
     proxied = parameters.proxied_roles()

@@ -1,5 +1,7 @@
 # Phase 2: a reasoning paragraph in the retail policy
 
+**December 1, 2026 correction.** The `gpt-6-sol` customer used provider-default reasoning. The pinned LiteLLM client dropped the setting labelled `low` in the saved manifests and reports. See the [retail customer reasoning correction](../../retail-customer-reasoning.md).
+
 `claude-haiku-5-5` and `gpt-6-luna` on the 50 English retail tasks of the text benchmark of `sierra-research/tau2-bench` (release `v2.0.0`, commit `989d3285ae669e49503324bdb9981bf14fccedeb`), four trials each, without an instruction file and with `paragraph.txt` appended to the policy (`--instructions`). Run with the retail command of this repository at commit `36b55cc` on November 26, 2026, the four runs started together. Tracked in `p-ferreira/agent-system-lab#258`; the protocol, committed before the runs, is `docs/experiments/2026-11-tau-retail-reasoning-paragraph.md` in that repository.
 
 The customer is `gpt-6-sol` and the seed 300 in every run, as in `phase-1/tau-retail`.

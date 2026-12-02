@@ -1,5 +1,7 @@
 # Phase 2: the larger models on retail, four trials
 
+**December 1, 2026 correction.** The `gpt-6-sol` customer used provider-default reasoning. The pinned LiteLLM client dropped the setting labelled `low` in the saved manifests and reports. See the [retail customer reasoning correction](../../retail-customer-reasoning.md).
+
 `claude-sonnet-5-5` and `gpt-6-sol` on the 50 English retail tasks of the text benchmark of `sierra-research/tau2-bench` (release `v2.0.0`, commit `989d3285ae669e49503324bdb9981bf14fccedeb`), four trials each, without an instruction file. Run with the retail command of this repository at commit `e96a29b` on November 26, 2026, the two runs side by side, under the protocol of `p-ferreira/agent-system-lab#261` (`docs/experiments/2026-11-tau-retail-larger-models.md` there). Nothing was under test: the runs give the larger models the measure the cheaper ones already had, tasks passed in all four trials.
 
 The customer is `gpt-6-sol` and the seed 300, as in `phase-1/tau-retail` and `phase-2/tau-retail-paragraph`, whose runs without an instruction are the cheaper models' rows below.

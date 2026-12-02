@@ -1,5 +1,7 @@
 # Phase 2: a finish check in code on retail
 
+**December 1, 2026 correction.** The `gpt-6-sol` customer used provider-default reasoning. The pinned LiteLLM client dropped the setting labelled `low` in the saved manifests and reports. See the [retail customer reasoning correction](../../retail-customer-reasoning.md).
+
 `claude-haiku-5-5` and `gpt-6-luna` on the 50 English retail tasks of the text benchmark of `sierra-research/tau2-bench` (release `v2.0.0`, commit `989d3285ae669e49503324bdb9981bf14fccedeb`), four trials each, with `--finish-check` and no instruction file. Run with the retail command of this repository at commit `a66bbff` on November 26, 2026, the two runs side by side, under the protocol of `p-ferreira/agent-system-lab#260` (`docs/experiments/2026-11-tau-retail-finish-check.md` there). The runs without the check are those of `../tau-retail-paragraph` (`control-haiku`, `control-luna`, the same day); nothing of them was run again.
 
 With the check, bla holds a reply once and asks the model again before a hand-over to a human, and before the reply to the customer after a change (see the README of the repository).
